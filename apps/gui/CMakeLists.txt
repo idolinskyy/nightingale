@@ -2,6 +2,11 @@ find_package(Qt6 REQUIRED COMPONENTS Widgets)
 
 qt_add_executable(gui_app src/main.cpp)
 
+qt_add_resources(gui_app "samples"
+    PREFIX "/"
+    BASE "${PROJECT_SOURCE_DIR}"
+    FILES "${PROJECT_SOURCE_DIR}/examples/можливості.слв")
+
 set_target_properties(gui_app PROPERTIES
     AUTOMOC ON
     AUTOUIC ON

@@ -1,5 +1,6 @@
 #include <core/engine.hpp>
-#include <core/lexer.hpp>
+
+#include "line_highlighter.hpp"
 
 #include <QAction>
 #include <QApplication>
@@ -16,9 +17,7 @@
 #include <QPlainTextEdit>
 #include <QSplitter>
 #include <QStatusBar>
-#include <QSyntaxHighlighter>
 #include <QTextBlock>
-#include <QTextCharFormat>
 #include <QTimer>
 #include <QToolBar>
 
@@ -32,107 +31,6 @@
 #include <vector>
 
 namespace {
-
-constexpr auto kSample = R"(// Привітання
-нехай ім'я це «Олена».
-
-якщо довжина імені більша за 3, тоді
-    написати «Привіт, », ім'я, «!».
-інакше
-    написати «Ім'я закоротке.».
-кінець.
-
-для кожного числа від 1 до 3
-    написати число.
-кінець.
-
-дія площа з шириною та висотою дає
-    повернути ширину помножити на висоту.
-кінець.
-
-нехай результат це площа з 4 та 5.
-написати результат.
-)";
-
-class LineHighlighter : public QSyntaxHighlighter {
-public:
-  explicit LineHighlighter(QTextDocument *document) : QSyntaxHighlighter(document) {
-    keyword_.setForeground(QColor(29, 78, 216));
-    keyword_.setFontWeight(QFont::Bold);
-    string_.setForeground(QColor(4, 120, 87));
-    comment_.setForeground(QColor(107, 114, 128));
-    comment_.setFontItalic(true);
-    number_.setForeground(QColor(194, 65, 12));
-  }
-
-protected:
-  void highlightBlock(const QString &text) override {
-    const int length = static_cast<int>(text.size());
-    int index = 0;
-    while (index < length) {
-      const QChar character = text.at(index);
-      if (character == QLatin1Char('/') && index + 1 < length &&
-          text.at(index + 1) == QLatin1Char('/')) {
-        setFormat(index, length - index, comment_);
-        break;
-      }
-      if (character == QChar(0x00AB) || character == QLatin1Char('"')) {
-        const QChar closing = character == QChar(0x00AB) ? QChar(0x00BB) : QLatin1Char('"');
-        int end = index + 1;
-        while (end < length && text.at(end) != closing && text.at(end) != QLatin1Char('\n')) {
-          ++end;
-        }
-        if (end < length && text.at(end) == closing) {
-          ++end;
-        }
-        setFormat(index, end - index, string_);
-        index = end;
-        continue;
-      }
-      if (character.isDigit()) {
-        const int start = index;
-        ++index;
-        while (index < length && text.at(index).isDigit()) {
-          ++index;
-        }
-        if (index + 1 < length && text.at(index) == QLatin1Char('.') &&
-            text.at(index + 1).isDigit()) {
-          index += 2;
-          while (index < length && text.at(index).isDigit()) {
-            ++index;
-          }
-        }
-        setFormat(start, index - start, number_);
-        continue;
-      }
-      if (character.isLetter() || character == QLatin1Char('\'') || character == QChar(0x2019)) {
-        const int start = index;
-        ++index;
-        while (index < length) {
-          const QChar next = text.at(index);
-          if (next.isLetter() || next.isDigit() || next == QLatin1Char('\'') ||
-              next == QChar(0x2019) || next == QLatin1Char('-')) {
-            ++index;
-            continue;
-          }
-          break;
-        }
-        const QString word = text.mid(start, index - start);
-        if (ngl::core::isHighlightWord(word.toStdString())) {
-          setFormat(start, index - start, keyword_);
-        }
-        continue;
-      }
-      ++index;
-    }
-  }
-
-private:
-  QTextCharFormat keyword_;
-  QTextCharFormat string_;
-  QTextCharFormat comment_;
-  QTextCharFormat number_;
-};
 
 struct SharedRun {
   std::mutex mutex;
@@ -256,7 +154,10 @@ public:
     connect(timer_, &QTimer::timeout, this, [this] { pollRun(); });
 
     loading_ = true;
-    editor_->setPlainText(QString::fromUtf8(kSample));
+    QFile sample(QStringLiteral(":/examples/можливості.слв"));
+    if (sample.open(QIODevice::ReadOnly)) {
+      editor_->setPlainText(QString::fromUtf8(sample.readAll()));
+    }
     loading_ = false;
     dirty_ = false;
     updateTitle();

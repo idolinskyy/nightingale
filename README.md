@@ -45,6 +45,8 @@ The same program is in [examples/привітання.слв](examples/прив�
 `ім'я` / `імені`, `числа` / `число` and `шириною` / `ширину` are forms of one
 name. Only a short list of case endings is recognized; a full morphological
 dictionary is not.
+The more complete [examples/можливості.слв](examples/можливості.слв) also
+demonstrates lists, loops, logic, and conversions.
 
 ## Pipeline
 
@@ -72,15 +74,32 @@ period. A block ends with `кінець`.
 - `якщо вираз, тоді` … `інакше` … `кінець.`
 - `поки вираз` … `кінець.`
 - `для кожного ім'я від вираз до вираз` … `кінець.` (the range includes both ends)
+- `зупинити.` exits the nearest loop; `далі.` starts its next iteration
 - `дія ім'я з параметром та параметром дає` … `повернути вираз.` … `кінець.`
 - call: `площа з 4 та 5`; `довжина тексту`; `прочитати`
 - list: `список з 1, 2 та 3`
+- list element: `елемент 1 у числах` (indices start at one)
+- `додати 4 до списку числа.` appends; `прибрати 2 з списку числа.` removes by index
+- `кількість числа`, `текст 42`, `число «42»`; empty value: `порожнє`
 - comment: `//` to the end of the line
 
 Operations are words. `помножити на`, `поділити на`, `більша за`, `менша за`,
 `більше ніж`, `менше ніж`, and `не дорівнює` are single tokens. From looser to
 tighter: `або`, `і`, `не`, comparison, `додати` / `відняти`,
-`помножити на` / `поділити на`.
+`помножити на` / `поділити на`. Inclusive comparisons are `не менша за`,
+`не більша за`, `не менше ніж`, and `не більше ніж`.
+
+`елемент`, `прибрати`, `далі`, `зупинити`, and `порожнє` can also be names.
+An existing visible name takes precedence over standalone `далі`, `зупинити`,
+or `порожнє`. Use `далі цикл.` or `зупинити цикл.` for loop control and
+`порожнє значення` for the empty value when a name conflicts.
+
+Variables can share a list; changes are visible through each name. A list
+cannot contain itself, directly or indirectly. Indices must be whole numbers
+within the list. `кількість` accepts lists and text. `текст` converts a value
+as printed; `число` accepts a number or a complete numeric string without
+extra characters. Invalid types and numeric strings produce errors. In double
+quotes, `\n` means a newline, `\\` a backslash, and `\"` a quote; `«»` is literal.
 
 Not in this version: modules, custom types, a free case system, a bytecode
 file format, a debugger, and completion.
@@ -90,6 +109,7 @@ file format, a debugger, and completion.
 ```sh
 ./build/gui/apps/cli/nightingale examples/привітання.слв
 ./build/gui/apps/cli/nightingale --розібрати examples/привітання.слв
+./build/gui/apps/cli/nightingale examples/можливості.слв
 ./build/gui/apps/cli/nightingale
 ```
 
@@ -102,7 +122,9 @@ With no arguments the command reads a line at a time and remembers names.
 `nightingale-gui` is a Qt Widgets window: highlighting, open and save of
 `.слв` files, run on a background thread, stop, an output pane, and an error
 list that moves the cursor to the reported line. The window starts with the
-greeting sample. The editor calls the same `Engine` as the command.
+language features example. Input is disabled there by default: to try
+`прочитати` through the command, change `нехай читати це ні` to
+`нехай читати це так`. The editor calls the same `Engine` as the command.
 
 ```sh
 ./build/gui/apps/gui/nightingale-gui
@@ -154,14 +176,14 @@ ignored `CMakeUserPresets.json`:
 Other presets: `sanitized` (ASan and UBSan) and `analyze` (clang-tidy).
 `format` and `format-check` exist when clang-format is found.
 
-| Option                      | Default | Purpose                          |
-| --------------------------- | ------- | -------------------------------- |
-| `BUILD_APPS`                | ON      | Build the command                |
-| `BUILD_GUI`                 | ON      | Build the editor                 |
-| `BUILD_TESTS`               | ON      | Fetch Catch2 and build tests     |
-| `ENABLE_WARNINGS_AS_ERRORS` | OFF     | Fail on project warnings         |
-| `ENABLE_SANITIZERS`         | OFF     | Enable ASan and UBSan            |
-| `ENABLE_CLANG_TIDY`         | OFF     | Analyze project sources          |
+| Option                      | Default | Purpose                      |
+| --------------------------- | ------- | ---------------------------- |
+| `BUILD_APPS`                | ON      | Build the command            |
+| `BUILD_GUI`                 | ON      | Build the editor             |
+| `BUILD_TESTS`               | ON      | Fetch Catch2 and build tests |
+| `ENABLE_WARNINGS_AS_ERRORS` | OFF     | Fail on project warnings     |
+| `ENABLE_SANITIZERS`         | OFF     | Enable ASan and UBSan        |
+| `ENABLE_CLANG_TIDY`         | OFF     | Analyze project sources      |
 
 Clangd reads `build/gui/compile_commands.json` (see `.clangd`). Configure
 `gui` or `gui-local` before editing, then restart the language server if the

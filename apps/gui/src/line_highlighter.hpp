@@ -1,0 +1,151 @@
+#pragma once
+
+#include <core/lexer.hpp>
+
+#include <QColor>
+#include <QFont>
+#include <QSyntaxHighlighter>
+#include <QTextCharFormat>
+
+class LineHighlighter : public QSyntaxHighlighter {
+public:
+  explicit LineHighlighter(QTextDocument *document) : QSyntaxHighlighter(document) {
+    keyword_.setForeground(QColor(29, 78, 216));
+    keyword_.setFontWeight(QFont::Bold);
+    string_.setForeground(QColor(4, 120, 87));
+    comment_.setForeground(QColor(107, 114, 128));
+    comment_.setFontItalic(true);
+    number_.setForeground(QColor(194, 65, 12));
+  }
+
+protected:
+  void highlightBlock(const QString &text) override {
+    const int length = static_cast<int>(text.size());
+    int index = 0;
+    auto context = static_cast<ListContext>(previousBlockState());
+    if (context == ListContext::Other || previousBlockState() < 0) {
+      context = ListContext::Start;
+    }
+    const auto noteValue = [&context] {
+      if (context == ListContext::AppendStart) {
+        context = ListContext::AppendValue;
+      } else if (context == ListContext::RemoveStart) {
+        context = ListContext::RemoveValue;
+      } else if (context == ListContext::AppendSeparator) {
+        context = ListContext::AppendValue;
+      } else if (context == ListContext::RemoveSeparator) {
+        context = ListContext::RemoveValue;
+      } else if (context == ListContext::Start) {
+        context = ListContext::Other;
+      }
+    };
+    while (index < length) {
+      const QChar character = text.at(index);
+      if (character == QLatin1Char('/') && index + 1 < length &&
+          text.at(index + 1) == QLatin1Char('/')) {
+        setFormat(index, length - index, comment_);
+        break;
+      }
+      if (character == QChar(0x00AB) || character == QLatin1Char('"')) {
+        noteValue();
+        const QChar closing = character == QChar(0x00AB) ? QChar(0x00BB) : QLatin1Char('"');
+        int end = index + 1;
+        while (end < length && text.at(end) != closing && text.at(end) != QLatin1Char('\n')) {
+          if (character == QLatin1Char('"') && text.at(end) == QLatin1Char('\\') &&
+              end + 1 < length &&
+              (text.at(end + 1) == QLatin1Char('"') || text.at(end + 1) == QLatin1Char('\\') ||
+               text.at(end + 1) == QLatin1Char('n'))) {
+            end += 2;
+            continue;
+          }
+          ++end;
+        }
+        if (end < length && text.at(end) == closing) {
+          ++end;
+        }
+        setFormat(index, end - index, string_);
+        index = end;
+        continue;
+      }
+      if (character.isDigit()) {
+        noteValue();
+        const int start = index;
+        ++index;
+        while (index < length && text.at(index).isDigit()) {
+          ++index;
+        }
+        if (index + 1 < length && text.at(index) == QLatin1Char('.') &&
+            text.at(index + 1).isDigit()) {
+          index += 2;
+          while (index < length && text.at(index).isDigit()) {
+            ++index;
+          }
+        }
+        setFormat(start, index - start, number_);
+        continue;
+      }
+      if (character.isLetter() || character == QLatin1Char('\'') || character == QChar(0x2019)) {
+        const int start = index;
+        ++index;
+        while (index < length) {
+          const QChar next = text.at(index);
+          if (next.isLetter() || next.isDigit() || next == QLatin1Char('\'') ||
+              next == QChar(0x2019) || next == QLatin1Char('-')) {
+            ++index;
+            continue;
+          }
+          break;
+        }
+        const QString word = text.mid(start, index - start);
+        const QString folded = word.toLower();
+        const bool listWord =
+          folded == QStringLiteral("списку") &&
+          (context == ListContext::AppendSeparator || context == ListContext::RemoveSeparator);
+        if (listWord || ngl::core::isHighlightWord(word.toStdString())) {
+          setFormat(start, index - start, keyword_);
+        }
+        if (listWord) {
+          context = ListContext::Other;
+        } else if (context == ListContext::Start && folded == QStringLiteral("додати")) {
+          context = ListContext::AppendStart;
+        } else if (context == ListContext::Start && folded == QStringLiteral("прибрати")) {
+          context = ListContext::RemoveStart;
+        } else if (context == ListContext::AppendValue && folded == QStringLiteral("до")) {
+          context = ListContext::AppendSeparator;
+        } else if (context == ListContext::RemoveValue && folded == QStringLiteral("з")) {
+          context = ListContext::RemoveSeparator;
+        } else if (folded == QStringLiteral("тоді") || folded == QStringLiteral("інакше") ||
+                   folded == QStringLiteral("дає")) {
+          context = ListContext::Start;
+        } else {
+          noteValue();
+        }
+        continue;
+      }
+      if (character == QLatin1Char('.')) {
+        context = ListContext::Start;
+      } else if (!character.isSpace()) {
+        noteValue();
+      }
+      ++index;
+    }
+    setCurrentBlockState(static_cast<int>(context));
+  }
+
+private:
+  enum class ListContext {
+    Start,
+    Other,
+    AppendStart,
+    RemoveStart,
+    AppendValue,
+    RemoveValue,
+    AppendSeparator,
+    RemoveSeparator
+  };
+
+  QTextCharFormat keyword_;
+  QTextCharFormat string_;
+  QTextCharFormat comment_;
+  QTextCharFormat number_;
+};

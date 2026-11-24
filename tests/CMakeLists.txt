@@ -21,12 +21,21 @@ add_executable(unit_tests
     test_parser.cpp
     test_vm.cpp)
 
+target_compile_definitions(unit_tests PRIVATE
+    NIGHTINGALE_EXAMPLE_PATH="${PROJECT_SOURCE_DIR}/examples/можливості.слв")
+
 target_link_libraries(unit_tests PRIVATE
     nightingale::Core
     Project::Options
     Catch2::Catch2WithMain
     Project::Warnings        # Підключаємо тільки базові, без StrictWarnings
 )
+
+if(BUILD_GUI)
+    find_package(Qt6 REQUIRED COMPONENTS Widgets)
+    target_sources(unit_tests PRIVATE test_gui.cpp)
+    target_link_libraries(unit_tests PRIVATE Qt6::Widgets)
+endif()
 
 include(Catch)
 catch_discover_tests(unit_tests)

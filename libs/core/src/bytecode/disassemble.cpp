@@ -51,6 +51,12 @@ namespace {
     return "PRINT_NL";
   case Op::MakeList:
     return "MAKE_LIST";
+  case Op::ListElement:
+    return "LIST_ELEMENT";
+  case Op::ListAppend:
+    return "LIST_APPEND";
+  case Op::ListRemove:
+    return "LIST_REMOVE";
   case Op::Pop:
     return "POP";
   case Op::Halt:
@@ -104,9 +110,12 @@ namespace {
     }
     return std::format("{}  argc {}", instruction.a, instruction.b);
   case Op::CallNative: {
-    const char *name = instruction.a == static_cast<std::uint32_t>(NativeId::Length) ? "довжина"
-                       : instruction.a == static_cast<std::uint32_t>(NativeId::Read) ? "прочитати"
-                                                                                     : "дія";
+    const char *name = instruction.a == static_cast<std::uint32_t>(NativeId::Length)   ? "довжина"
+                       : instruction.a == static_cast<std::uint32_t>(NativeId::Read)   ? "прочитати"
+                       : instruction.a == static_cast<std::uint32_t>(NativeId::Count)  ? "кількість"
+                       : instruction.a == static_cast<std::uint32_t>(NativeId::Text)   ? "текст"
+                       : instruction.a == static_cast<std::uint32_t>(NativeId::Number) ? "число"
+                                                                                       : "дія";
     return std::format("{}  {}  argc {}", instruction.a, name, instruction.b);
   }
   default:

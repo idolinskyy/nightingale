@@ -52,3 +52,16 @@ TEST_CASE("Lexer reports an unterminated string", "[lexer]") {
   REQUIRE_FALSE(result.diagnostics.empty());
   REQUIRE(result.diagnostics.front().message.find("Незакритий") != std::string::npos);
 }
+
+TEST_CASE("Lexer decodes escapes only in double-quoted strings", "[lexer]") {
+  const auto result = ngl::core::lex(R"src("рядок\nдалі\\шлях\"лапки" «\n\\».)src");
+  REQUIRE(result.diagnostics.empty());
+  REQUIRE(result.tokens[0].text == "рядок\nдалі\\шлях\"лапки");
+  REQUIRE(result.tokens[1].text == R"(\n\\)");
+  REQUIRE(ngl::core::isHighlightWord("порожнє"));
+  REQUIRE(ngl::core::isHighlightWord("прибрати"));
+  REQUIRE(ngl::core::isHighlightWord("кількість"));
+  REQUIRE(ngl::core::isHighlightWord("Довжина"));
+  REQUIRE(ngl::core::isHighlightWord("прочитати"));
+  REQUIRE_FALSE(ngl::core::isHighlightWord("номер"));
+}

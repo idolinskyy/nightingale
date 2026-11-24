@@ -32,11 +32,14 @@ enum class Op : std::uint8_t {
   Print,
   PrintNl,
   MakeList,
+  ListElement,
+  ListAppend,
+  ListRemove,
   Pop,
   Halt,
 };
 
-enum class NativeId : std::uint32_t { Length = 0, Read = 1 };
+enum class NativeId : std::uint32_t { Length = 0, Read = 1, Count, Text, Number };
 
 struct Instruction {
   Op op = Op::Halt;

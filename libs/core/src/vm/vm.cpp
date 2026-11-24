@@ -2,7 +2,9 @@
 
 #include "internal/unicode.hpp"
 
+#include <charconv>
 #include <iostream>
+#include <string_view>
 #include <utility>
 
 namespace ngl::core {
@@ -245,6 +247,13 @@ private:
     case Op::MakeList:
       makeList(instruction);
       break;
+    case Op::ListElement:
+      listElement(instruction);
+      break;
+    case Op::ListAppend:
+    case Op::ListRemove:
+      changeList(instruction);
+      break;
     case Op::Call:
       call(instruction);
       break;
@@ -389,6 +398,62 @@ private:
     push(std::move(value));
   }
 
+  void listElement(const Instruction &instruction) {
+    const Value list = pop(instruction);
+    const Value index = pop(instruction);
+    if (list.kind != ValueKind::List || !list.list) {
+      fail(instruction, "Очікувався список.");
+      return;
+    }
+    if (index.kind != ValueKind::Number || !std::isfinite(index.number) || index.number < 1 ||
+        index.number != std::trunc(index.number) ||
+        index.number > static_cast<double>(list.list->size())) {
+      fail(instruction, "Індекс списку має бути цілим числом у межах списку.");
+      return;
+    }
+    push((*list.list)[static_cast<std::size_t>(index.number - 1)]);
+  }
+
+  [[nodiscard]] bool containsList(const Value &value,
+                                  const std::shared_ptr<std::vector<Value>> &target) const {
+    if (value.kind != ValueKind::List || !value.list) {
+      return false;
+    }
+    if (value.list == target) {
+      return true;
+    }
+    for (const Value &child : *value.list) {
+      if (containsList(child, target)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  void changeList(const Instruction &instruction) {
+    const Value list = pop(instruction);
+    Value value = pop(instruction);
+    if (list.kind != ValueKind::List || !list.list) {
+      fail(instruction, "Очікувався список.");
+      return;
+    }
+    if (instruction.op == Op::ListAppend) {
+      if (containsList(value, list.list)) {
+        fail(instruction, "Список не може містити сам себе.");
+        return;
+      }
+      list.list->push_back(std::move(value));
+      return;
+    }
+    if (value.kind != ValueKind::Number || !std::isfinite(value.number) || value.number < 1 ||
+        value.number != std::trunc(value.number) ||
+        value.number > static_cast<double>(list.list->size())) {
+      fail(instruction, "Індекс списку має бути цілим числом у межах списку.");
+      return;
+    }
+    list.list->erase(list.list->begin() + static_cast<std::ptrdiff_t>(value.number - 1));
+  }
+
   void call(const Instruction &instruction) {
     if (instruction.a >= program_.functions.size()) {
       fail(instruction, "Внутрішня помилка виконання.");
@@ -421,7 +486,8 @@ private:
     for (std::uint32_t index = instruction.b; index-- > 0;) {
       args[index] = pop(instruction);
     }
-    if (instruction.a == static_cast<std::uint32_t>(NativeId::Length)) {
+    if (instruction.a == static_cast<std::uint32_t>(NativeId::Length) ||
+        instruction.a == static_cast<std::uint32_t>(NativeId::Count)) {
       if (args.size() != 1) {
         fail(instruction, "«довжина» очікує 1 аргумент.");
         return;
@@ -437,6 +503,44 @@ private:
         fail(instruction, "Довжина визначена для тексту і списку.");
         return;
       }
+      push(std::move(result));
+      return;
+    }
+    if (instruction.a == static_cast<std::uint32_t>(NativeId::Text)) {
+      if (args.size() != 1) {
+        fail(instruction, "«текст» очікує 1 аргумент.");
+        return;
+      }
+      Value result;
+      result.kind = ValueKind::String;
+      result.text = showValue(args[0]);
+      push(std::move(result));
+      return;
+    }
+    if (instruction.a == static_cast<std::uint32_t>(NativeId::Number)) {
+      if (args.size() != 1) {
+        fail(instruction, "«число» очікує 1 аргумент.");
+        return;
+      }
+      if (args[0].kind == ValueKind::Number && std::isfinite(args[0].number)) {
+        push(std::move(args[0]));
+        return;
+      }
+      if (args[0].kind != ValueKind::String) {
+        fail(instruction, "На число можна перетворити лише текст або число.");
+        return;
+      }
+      const std::string_view text = args[0].text;
+      double number = 0;
+      const auto parsed = std::from_chars(text.data(), text.data() + text.size(), number);
+      if (parsed.ec != std::errc{} || parsed.ptr != text.data() + text.size() ||
+          !std::isfinite(number)) {
+        fail(instruction, "Текст не є числом.");
+        return;
+      }
+      Value result;
+      result.kind = ValueKind::Number;
+      result.number = number;
       push(std::move(result));
       return;
     }

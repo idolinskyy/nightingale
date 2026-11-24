@@ -15,6 +15,11 @@ struct Local {
   std::uint32_t slot = 0;
 };
 
+struct LoopJumps {
+  std::vector<std::uint32_t> breaks;
+  std::vector<std::uint32_t> continues;
+};
+
 enum class BindingKind { Missing, Ambiguous, Local, Global, Function, Native };
 
 struct Binding {
@@ -66,6 +71,7 @@ private:
   std::vector<Local> locals_;
   std::uint32_t localCount_ = 0;
   int tempSerial_ = 0;
+  std::vector<LoopJumps> loops_;
 
   void fail(int line, int column, const std::string &message) {
     if (diagnostics_.size() < 20) {
@@ -316,6 +322,16 @@ private:
       return Binding{BindingKind::Native, static_cast<std::uint32_t>(NativeId::Read), 0,
                      "прочитати"};
     }
+    if (matchesExact("кількість")) {
+      return Binding{BindingKind::Native, static_cast<std::uint32_t>(NativeId::Count), 1,
+                     "кількість"};
+    }
+    if (matchesExact("текст")) {
+      return Binding{BindingKind::Native, static_cast<std::uint32_t>(NativeId::Text), 1, "текст"};
+    }
+    if (matchesExact("число")) {
+      return Binding{BindingKind::Native, static_cast<std::uint32_t>(NativeId::Number), 1, "число"};
+    }
     return Binding{};
   }
 
@@ -364,6 +380,38 @@ private:
     case StmtKind::Return:
       compileReturn(statement);
       break;
+    case StmtKind::Break:
+    case StmtKind::Continue:
+      if (!statement.name.empty() && lookup(statement.name).kind != BindingKind::Missing) {
+        Expr name;
+        name.kind = ExprKind::Name;
+        name.text = statement.name;
+        name.line = statement.line;
+        name.column = statement.column;
+        compileName(name);
+        emitExprResult(statement.line, statement.column);
+        break;
+      }
+      if (loops_.empty()) {
+        fail(statement.line, statement.column,
+             statement.kind == StmtKind::Break ? "«зупинити» можна вживати лише в циклі."
+                                               : "«далі» можна вживати лише в циклі.");
+      } else {
+        const auto jump = emit(Op::Jump, 0, 0, statement.line, statement.column);
+        if (statement.kind == StmtKind::Break) {
+          loops_.back().breaks.push_back(jump);
+        } else {
+          loops_.back().continues.push_back(jump);
+        }
+      }
+      break;
+    case StmtKind::ListAppend:
+    case StmtKind::ListRemove:
+      compileExpr(statement.expr.get());
+      compileExpr(statement.expr2.get());
+      emit(statement.kind == StmtKind::ListAppend ? Op::ListAppend : Op::ListRemove, 0, 0,
+           statement.line, statement.column);
+      break;
     case StmtKind::If:
       compileIf(statement);
       break;
@@ -382,13 +430,17 @@ private:
       break;
     case StmtKind::ExprStmt:
       compileExpr(statement.expr.get());
-      if (echo_) {
-        emit(Op::Print, 0, 0, statement.line, statement.column);
-        emit(Op::PrintNl, 0, 0, statement.line, statement.column);
-      } else {
-        emit(Op::Pop, 0, 0, statement.line, statement.column);
-      }
+      emitExprResult(statement.line, statement.column);
       break;
+    }
+  }
+
+  void emitExprResult(int line, int column) {
+    if (echo_) {
+      emit(Op::Print, 0, 0, line, column);
+      emit(Op::PrintNl, 0, 0, line, column);
+    } else {
+      emit(Op::Pop, 0, 0, line, column);
     }
   }
 
@@ -447,10 +499,18 @@ private:
     compileExpr(statement.expr.get());
     const auto ifFalse = emit(Op::JumpIfFalse, 0, 0, statement.line, statement.column);
     emit(Op::Pop, 0, 0, statement.line, statement.column);
+    loops_.emplace_back();
     compileBlock(statement.thenBody);
+    for (const auto jump : loops_.back().continues) {
+      chunk_->code[jump].a = start;
+    }
     emit(Op::Jump, start, 0, statement.line, statement.column);
     patch(ifFalse);
     emit(Op::Pop, 0, 0, statement.line, statement.column);
+    for (const auto jump : loops_.back().breaks) {
+      patch(jump);
+    }
+    loops_.pop_back();
   }
 
   void compileFor(const Stmt &statement) {
@@ -473,7 +533,11 @@ private:
     emit(Op::Not, 0, 0, statement.line, statement.column);
     const auto ifFalse = emit(Op::JumpIfFalse, 0, 0, statement.line, statement.column);
     emit(Op::Pop, 0, 0, statement.line, statement.column);
+    loops_.emplace_back();
     compileBlock(statement.thenBody);
+    for (const auto jump : loops_.back().continues) {
+      patch(jump);
+    }
     emit(functionScope ? Op::LoadLocal : Op::LoadGlobal, varSlot, 0, statement.line,
          statement.column);
     emitNumber(1, statement.line, statement.column);
@@ -483,6 +547,10 @@ private:
     emit(Op::Jump, start, 0, statement.line, statement.column);
     patch(ifFalse);
     emit(Op::Pop, 0, 0, statement.line, statement.column);
+    for (const auto jump : loops_.back().breaks) {
+      patch(jump);
+    }
+    loops_.pop_back();
   }
 
   void compileFunc(const Stmt &statement) {
@@ -535,6 +603,13 @@ private:
     case ExprKind::Bool:
       emitBool(expr->flag, expr->line, expr->column);
       break;
+    case ExprKind::Empty:
+      if (!expr->flag && lookup(expr->text).kind != BindingKind::Missing) {
+        compileName(*expr);
+      } else {
+        emitEmpty(expr->line, expr->column);
+      }
+      break;
     case ExprKind::Name:
       compileName(*expr);
       break;
@@ -548,12 +623,27 @@ private:
     case ExprKind::Call:
       compileCall(*expr);
       break;
+    case ExprKind::NativeCall: {
+      compileExpr(expr->kids.empty() ? nullptr : expr->kids.front().get());
+      const std::string name = lowerUtf8(expr->text);
+      const NativeId native = name == "кількість" ? NativeId::Count
+                              : name == "текст"   ? NativeId::Text
+                                                  : NativeId::Number;
+      emit(Op::CallNative, static_cast<std::uint32_t>(native), 1, expr->line, expr->column);
+      break;
+    }
     case ExprKind::List:
       for (const auto &kid : expr->kids) {
         compileExpr(kid.get());
       }
       emit(Op::MakeList, static_cast<std::uint32_t>(expr->kids.size()), 0, expr->line,
            expr->column);
+      break;
+    case ExprKind::Element:
+      for (const auto &kid : expr->kids) {
+        compileExpr(kid.get());
+      }
+      emit(Op::ListElement, 0, 0, expr->line, expr->column);
       break;
     }
   }
@@ -587,8 +677,17 @@ private:
     for (const auto &arg : expr.kids) {
       compileExpr(arg.get());
     }
-    const Binding binding = lookup(expr.text);
+    Binding binding = lookup(expr.text);
     const int argc = static_cast<int>(expr.kids.size());
+    if (binding.kind == BindingKind::Local || binding.kind == BindingKind::Global) {
+      const std::string name = lowerUtf8(expr.text);
+      if (name == "кількість" || name == "текст" || name == "число") {
+        const NativeId native = name == "кількість" ? NativeId::Count
+                                : name == "текст"   ? NativeId::Text
+                                                    : NativeId::Number;
+        binding = Binding{BindingKind::Native, static_cast<std::uint32_t>(native), 1, name};
+      }
+    }
     if (binding.kind == BindingKind::Ambiguous) {
       fail(expr.line, expr.column, "Неоднозначне ім'я «" + expr.text + "».");
       return;
@@ -652,11 +751,20 @@ private:
     case BinaryOp::Less:
       op = Op::Less;
       break;
+    case BinaryOp::GreaterEqual:
+      op = Op::Less;
+      break;
+    case BinaryOp::LessEqual:
+      op = Op::Greater;
+      break;
     case BinaryOp::And:
     case BinaryOp::Or:
       break;
     }
     emit(op, 0, 0, expr.line, expr.column);
+    if (expr.binary == BinaryOp::GreaterEqual || expr.binary == BinaryOp::LessEqual) {
+      emit(Op::Not, 0, 0, expr.line, expr.column);
+    }
   }
 
   void compileAnd(const Expr &expr) {

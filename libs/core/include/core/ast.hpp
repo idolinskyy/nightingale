@@ -6,9 +6,34 @@
 
 namespace ngl::core {
 
-enum class BinaryOp { Add, Sub, Mul, Div, Equal, NotEqual, Greater, Less, And, Or };
+enum class BinaryOp {
+  Add,
+  Sub,
+  Mul,
+  Div,
+  Equal,
+  NotEqual,
+  Greater,
+  Less,
+  GreaterEqual,
+  LessEqual,
+  And,
+  Or
+};
 
-enum class ExprKind { Number, String, Bool, Name, Unary, Binary, Call, List };
+enum class ExprKind {
+  Number,
+  String,
+  Bool,
+  Empty,
+  Name,
+  Unary,
+  Binary,
+  Call,
+  NativeCall,
+  List,
+  Element
+};
 
 struct Expr {
   ExprKind kind = ExprKind::Number;
@@ -21,7 +46,20 @@ struct Expr {
   std::vector<std::unique_ptr<Expr>> kids;
 };
 
-enum class StmtKind { Let, Print, Return, If, While, For, Func, ExprStmt };
+enum class StmtKind {
+  Let,
+  Print,
+  Return,
+  Break,
+  Continue,
+  ListAppend,
+  ListRemove,
+  If,
+  While,
+  For,
+  Func,
+  ExprStmt
+};
 
 struct Stmt {
   StmtKind kind = StmtKind::ExprStmt;

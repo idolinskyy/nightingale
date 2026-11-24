@@ -2,6 +2,8 @@
 #include <core/engine.hpp>
 
 #include <atomic>
+#include <fstream>
+#include <iterator>
 #include <sstream>
 #include <string>
 
@@ -28,6 +30,218 @@ TEST_CASE("Arithmetic, print and a loop", "[vm]") {
                           output);
   REQUIRE(result.status == ngl::core::RunStatus::Ok);
   REQUIRE(output == "4\n1\n2\n3\n");
+}
+
+TEST_CASE("Inclusive comparisons include equality and preserve logical not", "[vm]") {
+  std::string output;
+  const auto result = run("написати 2 не менша за 2, 1 не менше ніж 2.\n"
+                          "написати 2 не більша за 2, 3 не більше ніж 2.\n"
+                          "написати не 1 більша за 2.\n",
+                          output);
+  REQUIRE(result.status == ngl::core::RunStatus::Ok);
+  REQUIRE(output == "такні\nтакні\nтак\n");
+}
+
+TEST_CASE("Loop control targets the nearest loop", "[vm]") {
+  std::string output;
+  const auto result = run("для кожного i від 1 до 3\n"
+                          "  якщо i дорівнює 2, тоді далі. кінець.\n"
+                          "  для кожного j від 1 до 3\n"
+                          "    якщо j дорівнює 2, тоді зупинити. кінець.\n"
+                          "    написати i, j.\n"
+                          "  кінець.\n"
+                          "кінець.\n"
+                          "нехай x це 0.\n"
+                          "поки x менша за 3\n"
+                          "  нехай x це x додати 1.\n"
+                          "  якщо x менша за 3, тоді далі. кінець.\n"
+                          "  написати x.\n"
+                          "  зупинити.\n"
+                          "кінець.\n",
+                          output);
+  REQUIRE(result.status == ngl::core::RunStatus::Ok);
+  REQUIRE(output == "11\n31\n3\n");
+  for (const auto *source : {"зупинити.", "далі."}) {
+    const auto invalid = run(source, output);
+    REQUIRE(invalid.status == ngl::core::RunStatus::Error);
+    REQUIRE(invalid.diagnostics.front().line == 1);
+  }
+}
+
+TEST_CASE("Empty literal is a regular value", "[vm]") {
+  std::string output;
+  const auto result = run("нехай x це порожнє.\n"
+                          "написати x, x дорівнює порожнє, не x.\n",
+                          output);
+  REQUIRE(result.status == ngl::core::RunStatus::Ok);
+  REQUIRE(output == "порожнєтактак\n");
+}
+
+TEST_CASE("List elements use one-based checked indices", "[vm]") {
+  std::string output;
+  auto result = run("нехай числа це список з 10, 20 та 30.\n"
+                    "написати елемент 1 у числах, елемент 3 в числах.\n",
+                    output);
+  REQUIRE(result.status == ngl::core::RunStatus::Ok);
+  REQUIRE(output == "1030\n");
+  for (const auto *source :
+       {"елемент 0 у список.", "елемент 2 у список з 1.", "елемент 1.5 у список з 1.",
+        "елемент порожнє у список з 1.", "елемент 1 у 42."}) {
+    result = run(source, output);
+    REQUIRE(result.status == ngl::core::RunStatus::Error);
+    REQUIRE(result.diagnostics.front().line == 1);
+  }
+}
+
+TEST_CASE("Element remains usable as a variable name", "[vm]") {
+  std::string output;
+  const auto result = run("нехай елемент це 4.\n"
+                          "нехай дані це список з 9.\n"
+                          "написати елемент, елемент 1 у дані.\n",
+                          output);
+  REQUIRE(result.status == ngl::core::RunStatus::Ok);
+  REQUIRE(output == "49\n");
+}
+
+TEST_CASE("Contextual words preserve existing names and explicit new constructs", "[vm]") {
+  std::string output;
+  const auto result = run("нехай далі це 4.\n"
+                          "нехай зупинити це 5.\n"
+                          "нехай прибрати це 6.\n"
+                          "нехай порожнє це 7.\n"
+                          "написати далі, зупинити, прибрати, порожнє, порожнє значення.\n"
+                          "для кожного i від 1 до 4\n"
+                          "  далі.\n"
+                          "  якщо i дорівнює 2, тоді далі цикл. кінець.\n"
+                          "  якщо i дорівнює 4, тоді зупинити цикл. кінець.\n"
+                          "  написати i.\n"
+                          "кінець.\n",
+                          output);
+  REQUIRE(result.status == ngl::core::RunStatus::Ok);
+  REQUIRE(output == "4567порожнє\n1\n3\n");
+}
+
+TEST_CASE("Contextual names work for actions and parameters", "[vm]") {
+  std::string output;
+  const auto result = run("дія елемент з прибрати та далі дає\n"
+                          "  повернути прибрати додати далі.\n"
+                          "кінець.\n"
+                          "написати елемент з 2 та 3.\n",
+                          output);
+  REQUIRE(result.status == ngl::core::RunStatus::Ok);
+  REQUIRE(output == "5\n");
+}
+
+TEST_CASE("Contextual names retain expression and action behavior", "[vm]") {
+  std::string output;
+  auto result = run("нехай прибрати це 6.\n"
+                    "прибрати додати 2.\n"
+                    "написати прибрати додати 2.\n",
+                    output);
+  REQUIRE(result.status == ngl::core::RunStatus::Ok);
+  REQUIRE(output == "8\n");
+  result = run("дія далі з елемент дає повернути елемент. кінець.\n"
+               "дія порожнє дає повернути 7. кінець.\n"
+               "написати далі з 4.\n"
+               "написати порожнє.\n"
+               "написати порожнє значення.\n",
+               output);
+  REQUIRE(result.status == ngl::core::RunStatus::Ok);
+  REQUIRE(output == "4\n7\nпорожнє\n");
+}
+
+TEST_CASE("Contextual names persist in a REPL session", "[vm]") {
+  ngl::core::Engine engine;
+  ngl::core::Session session;
+  std::ostringstream output;
+  REQUIRE(engine.evaluate("нехай далі це 4.", session, output).status == ngl::core::RunStatus::Ok);
+  REQUIRE(engine.evaluate("далі.", session, output).status == ngl::core::RunStatus::Ok);
+  REQUIRE(engine.evaluate("нехай порожнє це 8.", session, output).status ==
+          ngl::core::RunStatus::Ok);
+  REQUIRE(engine.evaluate("порожнє.", session, output).status == ngl::core::RunStatus::Ok);
+  REQUIRE(engine.evaluate("порожнє значення.", session, output).status == ngl::core::RunStatus::Ok);
+  REQUIRE(engine.evaluate("далі цикл.", session, output).status == ngl::core::RunStatus::Error);
+  REQUIRE(output.str() == "4\n8\nпорожнє\n");
+}
+
+TEST_CASE("Contextual names work as loop counters and action parameters", "[vm]") {
+  std::string output;
+  const auto result = run("дія прибрати з зупинити та порожнє дає\n"
+                          "  повернути зупинити додати порожнє.\n"
+                          "кінець.\n"
+                          "прибрати з 2 та 3.\n"
+                          "написати прибрати з 4 та 5.\n"
+                          "для кожного елемент від 1 до 2\n"
+                          "  написати елемент.\n"
+                          "кінець.\n",
+                          output);
+  REQUIRE(result.status == ngl::core::RunStatus::Ok);
+  REQUIRE(output == "9\n1\n2\n");
+}
+
+TEST_CASE("List changes append values and remove by index", "[vm]") {
+  std::string output;
+  auto result = run("нехай числа це список з 10 та 20.\n"
+                    "нехай копія це числа.\n"
+                    "додати 30 до списку числа.\n"
+                    "прибрати 2 з списку числа.\n"
+                    "написати копія.\n",
+                    output);
+  REQUIRE(result.status == ngl::core::RunStatus::Ok);
+  REQUIRE(output == "[10, 30]\n");
+  for (const auto *source : {"прибрати 1 з списку список.", "додати 1 до списку 2.",
+                             "нехай x це список. додати x до списку x."}) {
+    result = run(source, output);
+    REQUIRE(result.status == ngl::core::RunStatus::Error);
+  }
+}
+
+TEST_CASE("Count and explicit conversions", "[vm]") {
+  std::string output;
+  auto result = run("нехай значення це список з 1 та 2.\n"
+                    "нехай число це 7.\n"
+                    "написати кількість значення, текст число, число «12.5».\n"
+                    "написати число, число з «-3».\n",
+                    output);
+  REQUIRE(result.status == ngl::core::RunStatus::Ok);
+  REQUIRE(output == "2712.5\n7-3\n");
+  for (const auto *source : {"написати число «12x».", "написати число «».",
+                             "написати число порожнє.", "написати кількість 3."}) {
+    result = run(source, output);
+    REQUIRE(result.status == ngl::core::RunStatus::Error);
+    REQUIRE(result.diagnostics.front().line == 1);
+  }
+}
+
+TEST_CASE("List operations and loop control work in actions", "[vm]") {
+  std::string output;
+  const auto result = run("дія обробка з даними дає\n"
+                          "  для кожного i від 1 до 3\n"
+                          "    якщо i дорівнює 2, тоді далі. кінець.\n"
+                          "    додати i до списку даними.\n"
+                          "  кінець.\n"
+                          "  повернути елемент 2 у даними.\n"
+                          "кінець.\n"
+                          "нехай дані це список.\n"
+                          "написати обробка з дані.\n"
+                          "написати дані.\n",
+                          output);
+  REQUIRE(result.status == ngl::core::RunStatus::Ok);
+  REQUIRE(output == "3\n[1, 3]\n");
+}
+
+TEST_CASE("List changes persist between REPL evaluations", "[vm]") {
+  ngl::core::Engine engine;
+  ngl::core::Session session;
+  std::ostringstream output;
+  REQUIRE(engine.evaluate("нехай дані це список.", session, output).status ==
+          ngl::core::RunStatus::Ok);
+  REQUIRE(engine.evaluate("додати 4 до списку дані.", session, output).status ==
+          ngl::core::RunStatus::Ok);
+  REQUIRE(engine.evaluate("прибрати 2 з списку дані.", session, output).status ==
+          ngl::core::RunStatus::Error);
+  REQUIRE(engine.evaluate("елемент 1 у дані.", session, output).status == ngl::core::RunStatus::Ok);
+  REQUIRE(output.str() == "4\n");
 }
 
 TEST_CASE("Sample program prints the greeting, the range and the area", "[vm]") {
@@ -59,6 +273,41 @@ TEST_CASE("Sample program prints the greeting, the range and the area", "[vm]") 
   }
   REQUIRE(result.status == ngl::core::RunStatus::Ok);
   REQUIRE(output == "Привіт, Олена!\n1\n2\n3\n20\n");
+}
+
+TEST_CASE("Default example runs with and without input", "[vm]") {
+  std::ifstream file(NIGHTINGALE_EXAMPLE_PATH, std::ios::binary);
+  REQUIRE(file.is_open());
+  std::string source{std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>()};
+  const std::string expected = "Ціни: [12, 5, 10]; кількість: 3.\n"
+                               "Перша ціна: 12.\n"
+                               "Сума вибраних цін: 22.\n"
+                               "Коло: 1.\nКоло: 2.\n"
+                               "Вартість: 24; решта: 6; половина: 12.\n"
+                               "Покупку оплачено.\nЯрмарок відкрито.\n"
+                               "Межі: так, так, так, так.\n"
+                               "Порівняння: так, так, так.\n"
+                               "Число: 42.5; текст: 24.\n"
+                               "Примітка: порожнє; кошик: [].\n"
+                               "До зустрічі!\nШлях: C:\\ярмарок; напис: \"Соловей\".\n";
+  std::string output;
+  auto result = run(source, output);
+  REQUIRE(result.status == ngl::core::RunStatus::Ok);
+  REQUIRE(output == "Вітаю, Олена! Літер у вашому імені: 5.\n" + expected);
+
+  const std::string setting = "нехай читати це ні.";
+  const auto position = source.find(setting);
+  REQUIRE(position != std::string::npos);
+  source.replace(position, setting.size(), "нехай читати це так.");
+  std::istringstream input("Іра\n");
+  result = run(source, output, &input);
+  REQUIRE(result.status == ngl::core::RunStatus::Ok);
+  REQUIRE(output == "Як вас звати?\nВітаю, Іра! Літер у вашому імені: 3.\n" + expected);
+
+  std::istringstream emptyInput;
+  result = run(source, output, &emptyInput);
+  REQUIRE(result.status == ngl::core::RunStatus::Ok);
+  REQUIRE(output == "Як вас звати?\nВітаю, друже! Літер у вашому імені: 5.\n" + expected);
 }
 
 TEST_CASE("Case forms of a name share one value", "[vm]") {
