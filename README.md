@@ -227,15 +227,53 @@ With no arguments the command reads a line at a time and remembers names.
 `…` means the sentence is still open. `скасувати` drops that unfinished text.
 `--допомога` prints the usage.
 
+## Input And Library
+
+`прочитати` returns the next line without its line terminator. In the command
+it reads standard input; end of input returns empty text. `прочитати файл з
+«path»` returns the entire UTF-8 text file, including line breaks. `записати з
+«path» та «text».` appends text, creating the file if needed, without adding
+a newline. Both path and content must be text values. Open, read, and write
+errors, invalid UTF-8 in the file, and a NUL in the path produce a diagnostic
+at the call. Relative paths use the process's current working directory.
+Programs can access files with the permissions of the user running them; there
+is no sandbox.
+
+`зараз` returns local system date and time as `YYYY-MM-DD HH:MM:SS` in the
+system time zone. Math actions include `округлити з 2.5`,
+`модуль з (число «-3.5»)`, and `остача з 7 та 3`. Rounding halves goes away
+from zero; the remainder has the dividend's sign. A zero divisor or an
+incorrect argument type is an error. Unary `округлити` and `модуль` also work
+without `з`. Name forms not matched by the previous rules may be recognized
+using the Hunspell dictionary.
+
+For compatibility, the new library action names are not reserved: an existing
+value, parameter, or action takes precedence over a built-in name under the
+same name lookup rules. For example, `нехай зараз це 8.` makes `зараз` a
+value, and a user-defined `дія записати ...` shadows the file action. If a
+value is named `модуль`, calling `модуль з ...` does not turn it into an
+action. Choose another user name to access the corresponding library action.
+
+The previously reserved names `довжина` and `прочитати`, including their
+previous ending keys, remain reserved. The compound `прочитати файл` is a
+built-in construct. The existing syntax for `кількість`, `текст`, and `число`
+is retained: with an argument and no `з`, the built-in action is used even if
+a value has that name; a call with `з` can invoke a user-defined action. For
+example, after `нехай число це 7.`, standalone `число` yields `7`, while
+`число «42»` converts text to a number.
+
 ## Editor
 
 `nightingale-gui` is a Qt Widgets window: highlighting, open and save of
 `.слв` files, run on a background thread, stop, an output pane, and an error
 list that moves the cursor to the reported line. The editor checks changed text
 without executing it and updates the error list. The window starts with the
-language features example. Input is disabled there by default: to try
-`прочитати` through the command, change `нехай читати це ні` to
-`нехай читати це так`. The editor calls the same `Engine` as the command.
+language features example. The “Введення” field below the output supplies lines
+to `прочитати`. Each run takes a snapshot; edits during execution apply only
+to the next run. An empty field immediately produces end of input. Input is
+disabled in the example by default: change `нехай читати це ні` to
+`нехай читати це так` to use the field or the command's standard input. The
+editor calls the same `Engine` as the command.
 
 Latin letters `A–Z` and `a–z` in identifiers are highlighted in dark yellow on light editor
 backgrounds and light yellow on dark ones to distinguish

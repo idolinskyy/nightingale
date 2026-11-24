@@ -5,7 +5,11 @@
 #include "../libs/core/src/internal/pipeline.hpp"
 
 #include <atomic>
+#include <chrono>
+#include <ctime>
+#include <filesystem>
 #include <fstream>
+#include <iomanip>
 #include <iterator>
 #include <sstream>
 #include <string>
@@ -576,6 +580,45 @@ TEST_CASE("Count and explicit conversions", "[vm]") {
   }
 }
 
+TEST_CASE("Existing user names take precedence over new library names", "[vm]") {
+  std::string output;
+  auto result = run("нехай число це 7.\n"
+                    "нехай зараз це 8.\n"
+                    "нехай модуль це 9.\n"
+                    "написати число, зараз, модуль.\n",
+                    output);
+  REQUIRE(result.status == ngl::core::RunStatus::Ok);
+  REQUIRE(output == "789\n");
+
+  result = run("дія записати з x та y дає повернути x додати y. кінець.\n"
+               "дія модуль з x дає повернути x додати 10. кінець.\n"
+               "дія зараз дає повернути 3. кінець.\n"
+               "написати записати з 2 та 5.\n"
+               "написати модуль з 4.\n"
+               "написати зараз.\n",
+               output);
+  REQUIRE(result.status == ngl::core::RunStatus::Ok);
+  REQUIRE(output == "7\n14\n3\n");
+
+  result = run("дія приклад з остачею та числом дає\n"
+               "  повернути остачу додати число.\n"
+               "кінець.\n"
+               "написати приклад з 2 та 3.\n",
+               output);
+  REQUIRE(result.status == ngl::core::RunStatus::Ok);
+  REQUIRE(output == "5\n");
+}
+
+TEST_CASE("Previously reserved built-in names remain reserved", "[vm]") {
+  std::string output;
+  for (const auto *source : {"нехай довжина це 7.", "дія довжина дає кінець.",
+                             "нехай прочитати це 7.", "дія прочитати дає кінець."}) {
+    const auto result = run(source, output);
+    REQUIRE(result.status == ngl::core::RunStatus::Error);
+    REQUIRE(result.diagnostics.front().message.find("вбудованою назвою") != std::string::npos);
+  }
+}
+
 TEST_CASE("List operations and loop control work in actions", "[vm]") {
   std::string output;
   const auto result = run("дія обробка з даними дає\n"
@@ -656,6 +699,7 @@ TEST_CASE("Default example runs with and without input", "[vm]") {
     "Межі: так, так, так, так.\n"
     "Порівняння: так, так, так.\n"
     "Число: 42.5; текст: 24.\n"
+    "Модуль: 3.5.\nОкруглення: 3.\nОстача: 1.\n"
     "Примітка: порожнє; кошик: [].\n"
     "До зустрічі!\nШлях: C:\\ярмарок; напис: \"Соловей\".\n";
   std::string output;
@@ -857,6 +901,128 @@ TEST_CASE("Read returns a line and length counts letters", "[vm]") {
                           output, &input);
   REQUIRE(result.status == ngl::core::RunStatus::Ok);
   REQUIRE(output == "Привіт\n5\n");
+}
+
+TEST_CASE("Math builtins validate types and preserve remainder and rounding rules", "[vm]") {
+  std::string output;
+  auto result = run("написати округлити 2.5.\n"
+                    "написати округлити з (число «-2.5»).\n"
+                    "написати модуль з (число «-3.5»).\n"
+                    "написати остача з (число «-7») та 3.\n",
+                    output);
+  REQUIRE(result.status == ngl::core::RunStatus::Ok);
+  REQUIRE(output == "3\n-3\n3.5\n-1\n");
+  result = run("написати остача з 3 та 0.\n", output);
+  REQUIRE(result.status == ngl::core::RunStatus::Error);
+  REQUIRE(result.diagnostics.front().message.find("Ділення на нуль") != std::string::npos);
+  result = run("написати модуль з «текст».\n", output);
+  REQUIRE(result.status == ngl::core::RunStatus::Error);
+  REQUIRE(result.diagnostics.front().line == 1);
+  result = run("написати остача з 3.\n", output);
+  REQUIRE(result.status == ngl::core::RunStatus::Error);
+  REQUIRE(result.diagnostics.front().message.find("очікує") != std::string::npos);
+}
+
+TEST_CASE("Math builtin names can use unambiguous dictionary forms", "[vm]") {
+  ngl::core::NameResolver resolver;
+  std::string output;
+  const auto result = run("написати модуля з (число «-3»).\n", output);
+  if (resolver.hasDictionary()) {
+    REQUIRE(result.status == ngl::core::RunStatus::Ok);
+    REQUIRE(output == "3\n");
+  } else {
+    REQUIRE(result.status == ngl::core::RunStatus::Error);
+    REQUIRE(result.diagnostics.front().message.find("модуля") != std::string::npos);
+  }
+}
+
+TEST_CASE("User actions retain priority for dictionary name forms", "[vm]") {
+  ngl::core::NameResolver resolver;
+  std::string output;
+  const auto result = run("дія модуль з x дає повернути x додати 10. кінець.\n"
+                          "написати модуля з 4.\n",
+                          output);
+  if (resolver.hasDictionary()) {
+    REQUIRE(result.status == ngl::core::RunStatus::Ok);
+    REQUIRE(output == "14\n");
+  } else {
+    REQUIRE(result.status == ngl::core::RunStatus::Error);
+    REQUIRE(result.diagnostics.front().message.find("модуля") != std::string::npos);
+  }
+}
+
+TEST_CASE("File builtins append and read UTF-8 text with diagnostics", "[vm]") {
+  const auto directory =
+    std::filesystem::temp_directory_path() /
+    ("nightingale-test-" +
+     std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+  REQUIRE(std::filesystem::create_directory(directory));
+  struct Cleanup {
+    std::filesystem::path path;
+    ~Cleanup() {
+      std::error_code error;
+      std::filesystem::remove_all(path, error);
+    }
+  } cleanup{directory};
+  const std::string path = (directory / "дані.txt").string();
+  std::string output;
+  auto result = run("записати з «" + path +
+                      "» та «Привіт».\n"
+                      "записати з «" +
+                      path +
+                      "» та \"\\nсвіт\".\n"
+                      "написати прочитати файл з «" +
+                      path + "».\n",
+                    output);
+  REQUIRE(result.status == ngl::core::RunStatus::Ok);
+  REQUIRE(output == "Привіт\nсвіт\n");
+  result = run("написати прочитати файл з «" + (directory / "відсутній").string() + "».\n", output);
+  REQUIRE(result.status == ngl::core::RunStatus::Error);
+  REQUIRE(result.diagnostics.front().line == 1);
+  REQUIRE(result.diagnostics.front().message.find("прочитати файл") != std::string::npos);
+  result = run("записати з «" + (directory / "немає" / "файл").string() + "» та «x».\n", output);
+  REQUIRE(result.status == ngl::core::RunStatus::Error);
+  REQUIRE(result.diagnostics.front().message.find("записати файл") != std::string::npos);
+  result = run("записати з 1 та «x».\n", output);
+  REQUIRE(result.status == ngl::core::RunStatus::Error);
+  const std::string uncheckedPath = (directory / "не-створювати").string();
+  ngl::core::Engine engine;
+  REQUIRE(engine.check("записати з «" + uncheckedPath + "» та «x».").status ==
+          ngl::core::RunStatus::Ok);
+  REQUIRE_FALSE(std::filesystem::exists(uncheckedPath));
+  {
+    std::ofstream invalid(directory / "invalid.txt", std::ios::binary);
+    invalid.put(static_cast<char>(0xff));
+    REQUIRE(static_cast<bool>(invalid));
+  }
+  result =
+    run("написати прочитати файл з «" + (directory / "invalid.txt").string() + "».\n", output);
+  REQUIRE(result.status == ngl::core::RunStatus::Error);
+  REQUIRE(result.diagnostics.front().message.find("UTF-8") != std::string::npos);
+  std::string nulPath = "записати з «abc";
+  nulPath.push_back('\0');
+  nulPath += "def» та «x».\n";
+  result = run(nulPath, output);
+  REQUIRE(result.status == ngl::core::RunStatus::Error);
+  REQUIRE(result.diagnostics.front().message.find("нульовий символ") != std::string::npos);
+}
+
+TEST_CASE("Current time uses the system local time zone", "[vm]") {
+  const std::time_t before = std::time(nullptr);
+  std::string output;
+  const auto result = run("написати зараз.\n", output);
+  const std::time_t after = std::time(nullptr);
+  REQUIRE(result.status == ngl::core::RunStatus::Ok);
+  REQUIRE(output.size() == 20);
+  REQUIRE(output.back() == '\n');
+  std::tm parsed{};
+  parsed.tm_isdst = -1;
+  std::istringstream input(output);
+  input >> std::get_time(&parsed, "%Y-%m-%d %H:%M:%S");
+  REQUIRE_FALSE(input.fail());
+  const std::time_t displayed = std::mktime(&parsed);
+  REQUIRE(displayed >= before);
+  REQUIRE(displayed <= after);
 }
 
 TEST_CASE("Unknown name, arity and division by zero are reported", "[vm]") {

@@ -359,6 +359,10 @@ private:
 
   [[nodiscard]] Binding lookup(const std::string &name) {
     const std::string folded = lowerUtf8(name);
+    if (folded == "прочитати файл") {
+      return Binding{BindingKind::Native, static_cast<std::uint32_t>(NativeId::ReadFile), 1,
+                     "прочитати файл"};
+    }
     const std::string key = nounKey(name);
     auto matchesExact = [&](const std::string &candidate) {
       return lowerUtf8(candidate) == folded;
@@ -461,7 +465,68 @@ private:
     if (matchesExact("число")) {
       return Binding{BindingKind::Native, static_cast<std::uint32_t>(NativeId::Number), 1, "число"};
     }
-    return lookupDictionary(name);
+    if (matchesExact("округлити") || key == nounKey("округлити")) {
+      return Binding{BindingKind::Native, static_cast<std::uint32_t>(NativeId::Round), 1,
+                     "округлити"};
+    }
+    if (matchesExact("остача") || key == nounKey("остача")) {
+      return Binding{BindingKind::Native, static_cast<std::uint32_t>(NativeId::Remainder), 2,
+                     "остача"};
+    }
+    if (matchesExact("модуль") || key == nounKey("модуль")) {
+      return Binding{BindingKind::Native, static_cast<std::uint32_t>(NativeId::Abs), 1, "модуль"};
+    }
+    if (matchesExact("записати") || key == nounKey("записати")) {
+      return Binding{BindingKind::Native, static_cast<std::uint32_t>(NativeId::AppendFile), 2,
+                     "записати"};
+    }
+    if (matchesExact("зараз") || key == nounKey("зараз")) {
+      return Binding{BindingKind::Native, static_cast<std::uint32_t>(NativeId::Now), 0, "зараз"};
+    }
+    const Binding declared = lookupDictionary(name);
+    if (declared.kind != BindingKind::Missing) {
+      return declared;
+    }
+    return lookupNativeDictionary(name);
+  }
+
+  [[nodiscard]] Binding lookupNativeDictionary(const std::string &name) {
+    struct NativeEntry {
+      const char *name;
+      NativeId id;
+      int arity;
+    };
+    static constexpr NativeEntry entries[] = {
+      {"довжина", NativeId::Length, 1},      {"прочитати", NativeId::Read, 0},
+      {"кількість", NativeId::Count, 1},     {"текст", NativeId::Text, 1},
+      {"число", NativeId::Number, 1},        {"округлити", NativeId::Round, 1},
+      {"остача", NativeId::Remainder, 2},    {"модуль", NativeId::Abs, 1},
+      {"записати", NativeId::AppendFile, 2}, {"зараз", NativeId::Now, 0},
+    };
+    const auto stems = names_.stems(name);
+    if (stems.empty()) {
+      return Binding{};
+    }
+    Binding result;
+    for (const NativeEntry &entry : entries) {
+      const auto candidateStems = names_.stems(entry.name);
+      int common = 0;
+      for (const std::string &stem : stems) {
+        for (const std::string &candidate : candidateStems) {
+          if (stem == candidate) {
+            ++common;
+          }
+        }
+      }
+      if (common != 0) {
+        if (common > 1 || result.kind != BindingKind::Missing) {
+          return Binding{BindingKind::Ambiguous, 0, 0, name};
+        }
+        result = Binding{BindingKind::Native, static_cast<std::uint32_t>(entry.id), entry.arity,
+                         entry.name};
+      }
+    }
+    return result;
   }
 
   [[nodiscard]] Binding lookupDictionary(const std::string &name) {

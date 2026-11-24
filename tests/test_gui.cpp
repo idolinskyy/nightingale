@@ -1,5 +1,6 @@
 #include "../apps/gui/src/editor_settings.hpp"
 #include "../apps/gui/src/line_highlighter.hpp"
+#include "../apps/gui/src/run_program.hpp"
 #include "../apps/gui/src/source_checker.hpp"
 
 #include <catch2/catch_test_macros.hpp>
@@ -150,6 +151,18 @@ TEST_CASE("Highlighter distinguishes builtins and contextual list words", "[gui]
                                                                  text.indexOf(QLatin1Char('\n')))));
     requireUnformattedAt(document, static_cast<int>(text.lastIndexOf(QStringLiteral("списку"))));
     requireUnformattedAt(document, static_cast<int>(text.indexOf(QStringLiteral("номер"))));
+  }
+
+  SECTION("File is highlighted only in the read-file construct") {
+    const QString text = QString::fromUtf8("нехай файл це «a».\n"
+                                           "написати файл.\n"
+                                           "написати прочитати // коментар\n"
+                                           "ФАЙЛ з «a».\n");
+    document.setPlainText(text);
+    highlighter.rehighlight();
+    requireUnformattedAt(document, static_cast<int>(text.indexOf(QStringLiteral("файл"))));
+    requireUnformattedAt(document, static_cast<int>(text.lastIndexOf(QStringLiteral("файл"))));
+    requireColorAt(document, static_cast<int>(text.indexOf(QStringLiteral("ФАЙЛ"))), keywordColor);
   }
 }
 
@@ -405,4 +418,26 @@ TEST_CASE("Background checking reports worker failures", "[gui]") {
   REQUIRE(result.status == ngl::core::RunStatus::Error);
   REQUIRE(result.diagnostics.size() == 1);
   REQUIRE(result.diagnostics.front().message.find("Не вдалося перевірити") != std::string::npos);
+}
+
+TEST_CASE("Editor runs use a separate input snapshot", "[gui]") {
+  qputenv("QT_QPA_PLATFORM", "offscreen");
+  int argc = 1;
+  char applicationName[] = "input-test";
+  char *argv[] = {applicationName, nullptr};
+  QApplication application(argc, argv);
+  QPlainTextEdit input;
+  input.setPlainText(QStringLiteral("Перший\nДругий"));
+  const std::string snapshot = input.toPlainText().toStdString();
+  input.setPlainText(QStringLiteral("Змінений"));
+  std::ostringstream output;
+  const std::string source = "написати прочитати.\nнаписати прочитати.\nнаписати прочитати.\n";
+  auto result = runEditorProgram(source, snapshot, output, nullptr);
+  REQUIRE(result.status == ngl::core::RunStatus::Ok);
+  REQUIRE(output.str() == "Перший\nДругий\n\n");
+  output.str("");
+  output.clear();
+  result = runEditorProgram(source, "", output, nullptr);
+  REQUIRE(result.status == ngl::core::RunStatus::Ok);
+  REQUIRE(output.str() == "\n\n\n");
 }

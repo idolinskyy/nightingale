@@ -67,6 +67,7 @@ TEST_CASE("Lexer decodes escapes only in double-quoted strings", "[lexer]") {
   REQUIRE(ngl::core::isHighlightWord("поле"));
   REQUIRE(ngl::core::isHighlightWord("літера"));
   REQUIRE_FALSE(ngl::core::isHighlightWord("номер"));
+  REQUIRE_FALSE(ngl::core::isHighlightWord("файл"));
 }
 
 TEST_CASE("Lexer records exclusive source ends for Unicode and multiword tokens", "[lexer]") {

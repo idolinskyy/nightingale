@@ -521,6 +521,22 @@ private:
         advance();
         return makeExpr(ExprKind::Record, name);
       }
+      if (folded == "прочитати" && check(TokenKind::Identifier) &&
+          lowerUtf8(peek().text) == "файл") {
+        advance();
+        Token fileName = name;
+        fileName.text = "прочитати файл";
+        if (check(TokenKind::With)) {
+          return parseCall(fileName);
+        }
+        auto call = makeExpr(ExprKind::Call, fileName);
+        if (!startsExpression()) {
+          errorAt(peek(), "Очікувався шлях до файлу.");
+          return call;
+        }
+        call->kids.push_back(parsePrecedence(static_cast<Prec>(precValue(Prec::Product) + 1)));
+        return call;
+      }
       if (nounKey(name.text) == nounKey("поле") && isName() && current_ + 1 < tokens_.size() &&
           tokens_[current_ + 1].kind == TokenKind::Identifier &&
           (lowerUtf8(tokens_[current_ + 1].text) == "у" ||
@@ -573,7 +589,8 @@ private:
         call->kids.push_back(parsePrecedence(static_cast<Prec>(precValue(Prec::Product) + 1)));
         return call;
       }
-      if (nounKey(name.text) == lengthKey() && startsExpression()) {
+      if ((nounKey(name.text) == lengthKey() || folded == "модуль" || folded == "округлити") &&
+          startsExpression()) {
         auto call = makeExpr(ExprKind::Call, name);
         call->text = name.text;
         call->kids.push_back(parsePrecedence(static_cast<Prec>(precValue(Prec::Product) + 1)));

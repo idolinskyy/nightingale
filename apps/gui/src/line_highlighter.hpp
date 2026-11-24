@@ -24,8 +24,10 @@ protected:
   void highlightBlock(const QString &text) override {
     const int length = static_cast<int>(text.size());
     int index = 0;
-    auto context = static_cast<ListContext>(previousBlockState());
-    if (context == ListContext::Other || previousBlockState() < 0) {
+    const int previous = previousBlockState();
+    auto context = previous < 0 ? ListContext::Start : static_cast<ListContext>(previous & 0xff);
+    bool afterRead = previous >= 0 && (previous & readPendingFlag) != 0;
+    if (context == ListContext::Other) {
       context = ListContext::Start;
     }
     const auto noteValue = [&context] {
@@ -49,6 +51,7 @@ protected:
         break;
       }
       if (character == QChar(0x00AB) || character == QLatin1Char('"')) {
+        afterRead = false;
         noteValue();
         const QChar closing = character == QChar(0x00AB) ? QChar(0x00BB) : QLatin1Char('"');
         int end = index + 1;
@@ -70,6 +73,7 @@ protected:
         continue;
       }
       if (character.isDigit()) {
+        afterRead = false;
         noteValue();
         const int start = index;
         ++index;
@@ -103,7 +107,9 @@ protected:
         const bool listWord =
           folded == QStringLiteral("списку") &&
           (context == ListContext::AppendSeparator || context == ListContext::RemoveSeparator);
-        if (listWord || ngl::core::isHighlightWord(word.toStdString())) {
+        const bool fileWord = afterRead && folded == QStringLiteral("файл");
+        afterRead = folded == QStringLiteral("прочитати");
+        if (listWord || fileWord || ngl::core::isHighlightWord(word.toStdString())) {
           setFormat(start, index - start, keyword_);
         } else {
           for (int position = start; position < index; ++position) {
@@ -133,16 +139,20 @@ protected:
         continue;
       }
       if (character == QLatin1Char('.')) {
+        afterRead = false;
         context = ListContext::Start;
       } else if (!character.isSpace()) {
+        afterRead = false;
         noteValue();
       }
       ++index;
     }
-    setCurrentBlockState(static_cast<int>(context));
+    setCurrentBlockState(static_cast<int>(context) | (afterRead ? readPendingFlag : 0));
   }
 
 private:
+  static constexpr int readPendingFlag = 0x100;
+
   enum class ListContext {
     Start,
     Other,

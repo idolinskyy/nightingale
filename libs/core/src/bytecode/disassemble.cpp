@@ -132,12 +132,19 @@ namespace {
     }
     return std::format("{}  argc {}", instruction.a, instruction.b);
   case Op::CallNative: {
-    const char *name = instruction.a == static_cast<std::uint32_t>(NativeId::Length)   ? "довжина"
-                       : instruction.a == static_cast<std::uint32_t>(NativeId::Read)   ? "прочитати"
-                       : instruction.a == static_cast<std::uint32_t>(NativeId::Count)  ? "кількість"
-                       : instruction.a == static_cast<std::uint32_t>(NativeId::Text)   ? "текст"
-                       : instruction.a == static_cast<std::uint32_t>(NativeId::Number) ? "число"
-                                                                                       : "дія";
+    const char *name =
+      instruction.a == static_cast<std::uint32_t>(NativeId::Length)       ? "довжина"
+      : instruction.a == static_cast<std::uint32_t>(NativeId::Read)       ? "прочитати"
+      : instruction.a == static_cast<std::uint32_t>(NativeId::Count)      ? "кількість"
+      : instruction.a == static_cast<std::uint32_t>(NativeId::Text)       ? "текст"
+      : instruction.a == static_cast<std::uint32_t>(NativeId::Number)     ? "число"
+      : instruction.a == static_cast<std::uint32_t>(NativeId::Round)      ? "округлити"
+      : instruction.a == static_cast<std::uint32_t>(NativeId::Remainder)  ? "остача"
+      : instruction.a == static_cast<std::uint32_t>(NativeId::Abs)        ? "модуль"
+      : instruction.a == static_cast<std::uint32_t>(NativeId::ReadFile)   ? "прочитати файл"
+      : instruction.a == static_cast<std::uint32_t>(NativeId::AppendFile) ? "записати"
+      : instruction.a == static_cast<std::uint32_t>(NativeId::Now)        ? "зараз"
+                                                                          : "дія";
     return std::format("{}  {}  argc {}", instruction.a, name, instruction.b);
   }
   default:

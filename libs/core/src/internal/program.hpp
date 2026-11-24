@@ -46,7 +46,19 @@ enum class Op : std::uint8_t {
   Halt,
 };
 
-enum class NativeId : std::uint32_t { Length = 0, Read = 1, Count, Text, Number };
+enum class NativeId : std::uint32_t {
+  Length = 0,
+  Read = 1,
+  Count,
+  Text,
+  Number,
+  Round,
+  Remainder,
+  Abs,
+  ReadFile,
+  AppendFile,
+  Now
+};
 
 struct Instruction {
   Op op = Op::Halt;

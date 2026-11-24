@@ -2,6 +2,7 @@
 
 #include "editor_settings.hpp"
 #include "line_highlighter.hpp"
+#include "run_program.hpp"
 #include "source_checker.hpp"
 
 #include <QAction>
@@ -23,6 +24,7 @@
 #include <QTextBlock>
 #include <QTimer>
 #include <QToolBar>
+#include <QVBoxLayout>
 
 #include <atomic>
 #include <memory>
@@ -79,20 +81,31 @@ public:
 
     editor_ = new QPlainTextEdit(this);
     output_ = new QPlainTextEdit(this);
+    input_ = new QPlainTextEdit(this);
     errors_ = new QListWidget(this);
     output_->setReadOnly(true);
     output_->setPlaceholderText(QStringLiteral("Вивід програми"));
+    input_->setPlaceholderText(QStringLiteral("Введення"));
     errors_->setAlternatingRowColors(true);
 
     QSettings settings(QStringLiteral("Nightingale"), QStringLiteral("Nightingale"));
     editor_->setFont(loadEditorFont(settings));
     output_->setFont(defaultEditorFont());
+    input_->setFont(defaultEditorFont());
     highlighter_ =
       new LineHighlighter(editor_->document(), editor_->palette().color(QPalette::Base));
     highlighter_->setParent(this);
 
+    auto *outputPanel = new QWidget(this);
+    auto *outputLayout = new QVBoxLayout(outputPanel);
+    outputLayout->setContentsMargins(0, 0, 0, 0);
+    outputLayout->addWidget(output_);
+    outputLayout->addWidget(new QLabel(QStringLiteral("Введення"), outputPanel));
+    input_->setMaximumHeight(110);
+    outputLayout->addWidget(input_);
+
     auto *bottom = new QSplitter(Qt::Horizontal, this);
-    bottom->addWidget(output_);
+    bottom->addWidget(outputPanel);
     bottom->addWidget(errors_);
     bottom->setStretchFactor(0, 3);
     bottom->setStretchFactor(1, 2);
@@ -309,13 +322,13 @@ private:
     stopAction_->setEnabled(true);
     statusLabel_->setText(QStringLiteral("Виконується…"));
     const std::string source = editor_->toPlainText().toStdString();
+    const std::string input = input_->toPlainText().toStdString();
     auto shared = shared_;
     timer_->start();
-    worker_ = std::thread([shared, source, this] {
+    worker_ = std::thread([shared, source, input, this] {
       SharedBuf buffer(shared);
       std::ostream stream(&buffer);
-      ngl::core::Engine engine;
-      const auto result = engine.run(source, stream, &stop_);
+      const auto result = runEditorProgram(source, input, stream, &stop_);
       std::lock_guard<std::mutex> lock(shared->mutex);
       shared->diagnostics = result.diagnostics;
       shared->status = result.status;
@@ -411,6 +424,7 @@ private:
 
   QPlainTextEdit *editor_ = nullptr;
   QPlainTextEdit *output_ = nullptr;
+  QPlainTextEdit *input_ = nullptr;
   QListWidget *errors_ = nullptr;
   QLabel *cursorLabel_ = nullptr;
   QLabel *statusLabel_ = nullptr;

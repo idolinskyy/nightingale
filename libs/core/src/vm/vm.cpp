@@ -3,9 +3,14 @@
 #include "internal/unicode.hpp"
 
 #include <charconv>
+#include <ctime>
+#include <fstream>
+#include <iomanip>
 #include <iostream>
+#include <iterator>
 #include <limits>
 #include <optional>
+#include <sstream>
 #include <string_view>
 #include <utility>
 
@@ -744,6 +749,119 @@ private:
       if (input_ != nullptr && std::getline(*input_, line)) {
         result.text = std::move(line);
       }
+      push(std::move(result));
+      return;
+    }
+    if (instruction.a == static_cast<std::uint32_t>(NativeId::Round) ||
+        instruction.a == static_cast<std::uint32_t>(NativeId::Abs) ||
+        instruction.a == static_cast<std::uint32_t>(NativeId::Remainder)) {
+      const bool remainder = instruction.a == static_cast<std::uint32_t>(NativeId::Remainder);
+      if (args.size() != (remainder ? 2U : 1U)) {
+        fail(instruction, "Хибна кількість аргументів математичної дії.");
+        return;
+      }
+      double first = 0;
+      double second = 0;
+      if (!asNumber(instruction, args[0], first) ||
+          (remainder && !asNumber(instruction, args[1], second))) {
+        return;
+      }
+      if (remainder && second == 0) {
+        fail(instruction, "Ділення на нуль.");
+        return;
+      }
+      Value result;
+      result.kind = ValueKind::Number;
+      result.number = remainder ? std::fmod(first, second)
+                      : instruction.a == static_cast<std::uint32_t>(NativeId::Abs)
+                        ? std::abs(first)
+                        : std::round(first);
+      push(std::move(result));
+      return;
+    }
+    if (instruction.a == static_cast<std::uint32_t>(NativeId::ReadFile) ||
+        instruction.a == static_cast<std::uint32_t>(NativeId::AppendFile)) {
+      const bool readFile = instruction.a == static_cast<std::uint32_t>(NativeId::ReadFile);
+      if (args.size() != (readFile ? 1U : 2U)) {
+        fail(instruction, "Хибна кількість аргументів файлової дії.");
+        return;
+      }
+      if (args[0].kind != ValueKind::String || (!readFile && args[1].kind != ValueKind::String)) {
+        fail(instruction, "Шлях і текст файлу мають бути текстом.");
+        return;
+      }
+      const std::string &path = args[0].text;
+      if (path.find('\0') != std::string::npos) {
+        fail(instruction, "Шлях до файлу містить нульовий символ.");
+        return;
+      }
+      if (readFile) {
+        std::ifstream file(path, std::ios::binary);
+        if (!file) {
+          fail(instruction, "Не вдалося прочитати файл «" + path + "».");
+          return;
+        }
+        try {
+          Value result;
+          result.kind = ValueKind::String;
+          result.text.assign(std::istreambuf_iterator<char>(file),
+                             std::istreambuf_iterator<char>());
+          if (file.bad()) {
+            fail(instruction, "Не вдалося прочитати файл «" + path + "».");
+            return;
+          }
+          bool valid = true;
+          (void)decodeUtf8(result.text, valid);
+          if (!valid) {
+            fail(instruction, "Файл «" + path + "» не є коректним UTF-8.");
+            return;
+          }
+          push(std::move(result));
+        } catch (const std::ios_base::failure &) {
+          fail(instruction, "Не вдалося прочитати файл «" + path + "».");
+        }
+      } else {
+        std::ofstream file(path, std::ios::binary | std::ios::app);
+        if (!file) {
+          fail(instruction, "Не вдалося записати файл «" + path + "».");
+          return;
+        }
+        file.write(args[1].text.data(), static_cast<std::streamsize>(args[1].text.size()));
+        file.close();
+        if (!file) {
+          fail(instruction, "Не вдалося записати файл «" + path + "».");
+          return;
+        }
+        push(Value{});
+      }
+      return;
+    }
+    if (instruction.a == static_cast<std::uint32_t>(NativeId::Now)) {
+      if (!args.empty()) {
+        fail(instruction, "«зараз» не приймає аргументів.");
+        return;
+      }
+      const std::time_t now = std::time(nullptr);
+      std::tm local{};
+#ifdef _WIN32
+      const bool valid = now != std::time_t(-1) && localtime_s(&local, &now) == 0;
+#else
+      const bool valid = now != std::time_t(-1) && localtime_r(&now, &local) != nullptr;
+#endif
+      if (!valid) {
+        fail(instruction, "Не вдалося отримати місцевий час.");
+        return;
+      }
+      std::ostringstream stream;
+      stream.imbue(std::locale::classic());
+      stream << std::put_time(&local, "%Y-%m-%d %H:%M:%S");
+      if (!stream) {
+        fail(instruction, "Не вдалося записати місцевий час.");
+        return;
+      }
+      Value result;
+      result.kind = ValueKind::String;
+      result.text = stream.str();
       push(std::move(result));
       return;
     }
