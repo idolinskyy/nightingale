@@ -220,7 +220,8 @@ private:
       return;
     }
     result_.status = RunStatus::Error;
-    result_.diagnostics.push_back(Diagnostic{message, instruction.line, instruction.column});
+    result_.diagnostics.push_back(
+      Diagnostic{message, instruction.line, instruction.column, instruction.span});
   }
 
   Value pop(const Instruction &instruction) {

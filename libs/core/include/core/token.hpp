@@ -59,6 +59,8 @@ struct Token {
   double number = 0;
   int line = 1;
   int column = 1;
+  int endLine = 1;
+  int endColumn = 1;
 };
 
 [[nodiscard]] std::string tokenName(TokenKind kind);

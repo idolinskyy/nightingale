@@ -1,5 +1,7 @@
 #pragma once
 
+#include "core/diagnostic.hpp"
+
 #include <cmath>
 #include <cstdint>
 #include <format>
@@ -52,6 +54,7 @@ struct Instruction {
   std::uint32_t b = 0;
   int line = 1;
   int column = 1;
+  SourceSpan span;
 };
 
 enum class ConstKind { Empty, Bool, Number, String };

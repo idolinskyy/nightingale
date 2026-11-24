@@ -2,6 +2,7 @@
 #include <core/engine.hpp>
 
 #include "../libs/core/src/internal/names.hpp"
+#include "../libs/core/src/internal/pipeline.hpp"
 
 #include <atomic>
 #include <fstream>
@@ -34,6 +35,166 @@ TEST_CASE("Arithmetic, print and a loop", "[vm]") {
                           output);
   REQUIRE(result.status == ngl::core::RunStatus::Ok);
   REQUIRE(output == "4\n1\n2\n3\n");
+}
+
+TEST_CASE("Engine checks source without executing it", "[vm]") {
+  ngl::core::Engine engine;
+  const auto checked = engine.check("нехай x це 1 поділити на 0.\n"
+                                    "написати прочитати.\n"
+                                    "поки так\nкінець.\n");
+  REQUIRE(checked.status == ngl::core::RunStatus::Ok);
+  REQUIRE(checked.diagnostics.empty());
+  const auto invalid = engine.check("написати невідоме.\n");
+  REQUIRE(invalid.status == ngl::core::RunStatus::Error);
+  REQUIRE(invalid.diagnostics.front().message.find("невідоме") != std::string::npos);
+  REQUIRE(invalid.diagnostics.front().line == 1);
+  REQUIRE(invalid.diagnostics.front().span.startColumn == 10);
+  REQUIRE(invalid.diagnostics.front().span.endColumn == 18);
+}
+
+TEST_CASE("Engine reports syntax and later compilation errors together", "[vm]") {
+  ngl::core::Engine engine;
+  const auto result = engine.check("нехай x це .\n"
+                                   "написати невідоме.\n"
+                                   "написати інше.\n");
+  REQUIRE(result.status == ngl::core::RunStatus::Error);
+  REQUIRE(result.diagnostics.size() == 3);
+  REQUIRE(result.diagnostics[0].line == 1);
+  REQUIRE(result.diagnostics[1].line == 2);
+  REQUIRE(result.diagnostics[1].message.find("невідоме") != std::string::npos);
+  REQUIRE(result.diagnostics[2].line == 3);
+  REQUIRE(result.diagnostics[2].message.find("інше") != std::string::npos);
+  std::string output;
+  REQUIRE(run("нехай x це .\nнаписати невідоме.\n", output).status == ngl::core::RunStatus::Error);
+  REQUIRE(output.empty());
+}
+
+TEST_CASE("Engine recovers within blocks and limits diagnostics", "[vm]") {
+  ngl::core::Engine engine;
+  auto result = engine.check("якщо так, тоді\n"
+                             "  нехай x це .\n"
+                             "  нехай y це .\n"
+                             "кінець.\n"
+                             "написати невідоме.\n");
+  REQUIRE(result.status == ngl::core::RunStatus::Error);
+  REQUIRE(result.diagnostics.size() == 3);
+  REQUIRE(result.diagnostics[0].line == 2);
+  REQUIRE(result.diagnostics[1].line == 3);
+  REQUIRE(result.diagnostics[2].line == 5);
+  std::string source;
+  for (int index = 0; index < 25; ++index) {
+    source += "написати відсутнє.\n";
+  }
+  result = engine.check(source);
+  REQUIRE(result.status == ngl::core::RunStatus::Error);
+  REQUIRE(result.diagnostics.size() == 20);
+  REQUIRE(result.diagnostics.back().line == 20);
+}
+
+TEST_CASE("Constant folding preserves side effects and runtime errors", "[vm]") {
+  ngl::core::Engine engine;
+  std::ostringstream bytecode;
+  const auto compiled = engine.disassemble("дія результат дає\n"
+                                           "  повернути 2 додати 3 помножити на 4.\n"
+                                           "кінець.\n",
+                                           bytecode);
+  REQUIRE(compiled.status == ngl::core::RunStatus::Ok);
+  REQUIRE(bytecode.str().find("  14") != std::string::npos);
+  REQUIRE(bytecode.str().find("ADD") == std::string::npos);
+  REQUIRE(bytecode.str().find("MUL") == std::string::npos);
+  std::string output;
+  auto result = run("дія результат дає повернути 2 додати 3 помножити на 4. кінець.\n"
+                    "написати результат.\n",
+                    output);
+  REQUIRE(result.status == ngl::core::RunStatus::Ok);
+  REQUIRE(output == "14\n");
+  std::istringstream input("текст\n");
+  result = run("написати прочитати додати «!».\n", output, &input);
+  REQUIRE(result.status == ngl::core::RunStatus::Ok);
+  REQUIRE(output == "текст!\n");
+  result = run("написати 1 поділити на 0.\n", output);
+  REQUIRE(result.status == ngl::core::RunStatus::Error);
+  REQUIRE(result.diagnostics.front().message.find("Ділення на нуль") != std::string::npos);
+  std::istringstream untouched("залишилось\n");
+  result = run("написати ні і прочитати.\nнаписати так або прочитати.\n", output, &untouched);
+  REQUIRE(result.status == ngl::core::RunStatus::Ok);
+  REQUIRE(output == "ні\nтак\n");
+  std::string remaining;
+  REQUIRE(static_cast<bool>(std::getline(untouched, remaining)));
+  REQUIRE(remaining == "залишилось");
+  const std::string large = "1" + std::string(200, '0');
+  result = run("написати " + large + " помножити на " + large + ".\n", output);
+  REQUIRE(result.status == ngl::core::RunStatus::Error);
+  REQUIRE(result.diagnostics.front().message.find("Результат обчислення") != std::string::npos);
+}
+
+TEST_CASE("Local slots are reused only when values are no longer live", "[vm]") {
+  constexpr std::string_view source = "дія приклад дає\n"
+                                      "  якщо так, тоді нехай alpha це 1. написати alpha. кінець.\n"
+                                      "  якщо так, тоді нехай beta це 2. написати beta. кінець.\n"
+                                      "кінець.\n"
+                                      "приклад.\n";
+  const auto compiled = ngl::core::compileSource(source, nullptr, nullptr, nullptr, false, false);
+  REQUIRE(compiled.ok);
+  REQUIRE(compiled.program.functions.size() == 1);
+  REQUIRE(compiled.program.functions[0].localCount == 1);
+  std::ostringstream bytecode;
+  ngl::core::Engine engine;
+  REQUIRE(engine.disassemble(source, bytecode).status == ngl::core::RunStatus::Ok);
+  REQUIRE(bytecode.str().find("0  alpha") != std::string::npos);
+  REQUIRE(bytecode.str().find("0  beta") != std::string::npos);
+  std::string output;
+  auto result = run(source, output);
+  REQUIRE(result.status == ngl::core::RunStatus::Ok);
+  REQUIRE(output == "1\n2\n");
+  result = run("дія приклад дає\n"
+               "  якщо так, тоді нехай alpha це 1. кінець.\n"
+               "  якщо так, тоді нехай beta це 2. кінець.\n"
+               "  повернути alpha додати beta.\n"
+               "кінець.\nнаписати приклад.\n",
+               output);
+  REQUIRE(result.status == ngl::core::RunStatus::Ok);
+  REQUIRE(output == "3\n");
+  result = run("дія приклад дає\n"
+               "  нехай alpha це 1.\n  написати alpha.\n"
+               "  нехай beta це beta додати 1.\nкінець.\nприклад.\n",
+               output);
+  REQUIRE(result.status == ngl::core::RunStatus::Error);
+  REQUIRE(output == "1\n");
+}
+
+TEST_CASE("Local slot reuse preserves parameters and loop-carried values", "[vm]") {
+  std::string output;
+  const auto result = run("дія сума з початок дає\n"
+                          "  нехай разом це початок.\n"
+                          "  для кожного i від 1 до 3\n"
+                          "    нехай частина це i помножити на 2.\n"
+                          "    нехай разом це разом додати частина.\n"
+                          "  кінець.\n"
+                          "  повернути разом додати початок.\n"
+                          "кінець.\n"
+                          "написати сума з 4.\n",
+                          output);
+  REQUIRE(result.status == ngl::core::RunStatus::Ok);
+  REQUIRE(output == "20\n");
+}
+
+TEST_CASE("Bytecode and runtime diagnostics retain expression source spans", "[vm]") {
+  constexpr std::string_view source = "нехай x це 8 поділити на\n  0.\n";
+  std::ostringstream bytecode;
+  ngl::core::Engine engine;
+  REQUIRE(engine.disassemble(source, bytecode).status == ngl::core::RunStatus::Ok);
+  REQUIRE(bytecode.str().find("діапазон 1:12-2:4") != std::string::npos);
+  std::string output;
+  const auto result = run(source, output);
+  REQUIRE(result.status == ngl::core::RunStatus::Error);
+  REQUIRE(result.diagnostics.front().line == 1);
+  REQUIRE(result.diagnostics.front().span.startLine == 1);
+  REQUIRE(result.diagnostics.front().span.startColumn == 12);
+  REQUIRE(result.diagnostics.front().span.endLine == 2);
+  REQUIRE(result.diagnostics.front().span.endColumn == 4);
+  REQUIRE(ngl::core::formatDiagnostic(result.diagnostics.front()).find("[діапазон 1:12-2:4]") !=
+          std::string::npos);
 }
 
 TEST_CASE("Inclusive comparisons include equality and preserve logical not", "[vm]") {
@@ -722,6 +883,7 @@ TEST_CASE("Disassembler shows bytecode", "[vm]") {
   std::ostringstream stream;
   ngl::core::Engine engine;
   const auto result = engine.disassemble("нехай x це 2 додати 2.\n"
+                                         "нехай x це x додати 1.\n"
                                          "дія площа з шириною та висотою дає\n"
                                          "  повернути ширину помножити на висоту.\n"
                                          "кінець.\n",
@@ -729,10 +891,24 @@ TEST_CASE("Disassembler shows bytecode", "[vm]") {
   REQUIRE(result.status == ngl::core::RunStatus::Ok);
   const std::string text = stream.str();
   REQUIRE(text.find("ADD") != std::string::npos);
+  REQUIRE(text.find("  4") != std::string::npos);
   REQUIRE(text.find("STORE_GLOBAL") != std::string::npos);
   REQUIRE(text.find("MUL") != std::string::npos);
   REQUIRE(text.find("RETURN") != std::string::npos);
   REQUIRE(text.find("дія площа") != std::string::npos);
+}
+
+TEST_CASE("Disassembler labels temporary loop slots as internal", "[vm]") {
+  std::ostringstream stream;
+  ngl::core::Engine engine;
+  const auto result = engine.disassemble("для кожного i від 1 до 2 кінець.\n"
+                                         "дія запуск дає\n"
+                                         "  для кожного j від 1 до 2 кінець.\n"
+                                         "кінець.\n",
+                                         stream);
+  REQUIRE(result.status == ngl::core::RunStatus::Ok);
+  REQUIRE(stream.str().find("<службове>") != std::string::npos);
+  REQUIRE(stream.str().find("$межа") == std::string::npos);
 }
 
 TEST_CASE("Stop flag interrupts execution", "[vm]") {

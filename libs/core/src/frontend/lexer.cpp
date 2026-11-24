@@ -162,13 +162,16 @@ void consumeWord(Cursor &cursor) {
   (void)scanWord(cursor);
 }
 
-Token make(TokenKind kind, std::string text, int line, int column, double number = 0) {
+Token make(TokenKind kind, std::string text, int line, int column, const Cursor &end,
+           double number = 0) {
   Token token;
   token.kind = kind;
   token.text = std::move(text);
   token.number = number;
   token.line = line;
   token.column = column;
+  token.endLine = end.line;
+  token.endColumn = end.column;
   return token;
 }
 
@@ -189,9 +192,9 @@ void scanNumber(Cursor &cursor, std::vector<Token> &tokens) {
     }
   }
   try {
-    tokens.push_back(make(TokenKind::Number, lexeme, line, column, std::stod(lexeme)));
+    tokens.push_back(make(TokenKind::Number, lexeme, line, column, cursor, std::stod(lexeme)));
   } catch (const std::exception &) {
-    tokens.push_back(make(TokenKind::Number, lexeme, line, column, 0));
+    tokens.push_back(make(TokenKind::Number, lexeme, line, column, cursor, 0));
   }
 }
 
@@ -225,9 +228,10 @@ void scanString(Cursor &cursor, std::vector<Token> &tokens, std::vector<Diagnost
     advance(cursor);
   }
   if (!closed) {
-    diagnostics.push_back(Diagnostic{"Незакритий рядок.", line, column});
+    diagnostics.push_back(Diagnostic{"Незакритий рядок.", line, column,
+                                     SourceSpan{line, column, cursor.line, cursor.column}});
   }
-  tokens.push_back(make(TokenKind::String, toUtf8(value), line, column));
+  tokens.push_back(make(TokenKind::String, toUtf8(value), line, column, cursor));
 }
 
 void scanIdentifier(Cursor &cursor, std::vector<Token> &tokens) {
@@ -239,7 +243,7 @@ void scanIdentifier(Cursor &cursor, std::vector<Token> &tokens) {
 
   auto emitPair = [&](TokenKind kind) {
     consumeWord(cursor);
-    tokens.push_back(make(kind, text, line, column));
+    tokens.push_back(make(kind, text, line, column, cursor));
   };
 
   if (const auto next = lookaheadWord(cursor)) {
@@ -262,7 +266,7 @@ void scanIdentifier(Cursor &cursor, std::vector<Token> &tokens) {
       if (tail && isComparatorTail(*tail)) {
         consumeWord(cursor);
         tokens.push_back(make(isGreaterWord(*next) ? TokenKind::LessEqual : TokenKind::GreaterEqual,
-                              text, line, column));
+                              text, line, column, cursor));
         return;
       }
       rewind(cursor, before);
@@ -278,10 +282,10 @@ void scanIdentifier(Cursor &cursor, std::vector<Token> &tokens) {
   }
 
   if (const auto found = keywords().find(folded); found != keywords().end()) {
-    tokens.push_back(make(found->second, text, line, column));
+    tokens.push_back(make(found->second, text, line, column, cursor));
     return;
   }
-  tokens.push_back(make(TokenKind::Identifier, text, line, column));
+  tokens.push_back(make(TokenKind::Identifier, text, line, column, cursor));
 }
 
 } // namespace
@@ -390,7 +394,8 @@ LexResult lex(std::string_view source) {
   Cursor cursor;
   cursor.text = decodeUtf8(source, ok);
   if (!ok) {
-    result.diagnostics.push_back(Diagnostic{"Текст не є коректним UTF-8.", 1, 1});
+    result.diagnostics.push_back(
+      Diagnostic{"Текст не є коректним UTF-8.", 1, 1, SourceSpan{1, 1, 1, 1}});
   }
 
   while (cursor.index < cursor.text.size() && result.diagnostics.size() < 20) {
@@ -411,30 +416,31 @@ LexResult lex(std::string_view source) {
     }
     if (current == U'.') {
       advance(cursor);
-      result.tokens.push_back(make(TokenKind::Period, ".", line, column));
+      result.tokens.push_back(make(TokenKind::Period, ".", line, column, cursor));
       continue;
     }
     if (current == U',') {
       advance(cursor);
-      result.tokens.push_back(make(TokenKind::Comma, ",", line, column));
+      result.tokens.push_back(make(TokenKind::Comma, ",", line, column, cursor));
       continue;
     }
     if (current == U'(' || current == U')') {
       advance(cursor);
       result.tokens.push_back(make(current == U'(' ? TokenKind::LeftParen : TokenKind::RightParen,
-                                   current == U'(' ? "(" : ")", line, column));
+                                   current == U'(' ? "(" : ")", line, column, cursor));
       continue;
     }
     if (isLetter(current) || isApostrophe(current)) {
       scanIdentifier(cursor, result.tokens);
       continue;
     }
-    result.diagnostics.push_back(Diagnostic{
-      "Неочікуваний символ «" + toUtf8(std::u32string(1, current)) + "».", line, column});
+    result.diagnostics.push_back(
+      Diagnostic{"Неочікуваний символ «" + toUtf8(std::u32string(1, current)) + "».", line, column,
+                 SourceSpan{line, column, line, column + 1}});
     advance(cursor);
   }
 
-  const Token end = make(TokenKind::End, "", cursor.line, cursor.column);
+  const Token end = make(TokenKind::End, "", cursor.line, cursor.column, cursor);
   result.tokens.push_back(end);
   return result;
 }

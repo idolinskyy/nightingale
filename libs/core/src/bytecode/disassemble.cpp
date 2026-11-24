@@ -94,14 +94,23 @@ namespace {
     }
     return std::to_string(instruction.a);
   case Op::LoadLocal:
-  case Op::StoreLocal:
-    if (instruction.a < chunk.localNames.size() && !chunk.localNames[instruction.a].empty()) {
-      return std::format("{}  {}", instruction.a, chunk.localNames[instruction.a]);
+  case Op::StoreLocal: {
+    const std::uint32_t original = instruction.b == 0 ? instruction.a : instruction.b - 1;
+    if (original < chunk.localNames.size() && !chunk.localNames[original].empty()) {
+      if (chunk.localNames[original].front() == '$') {
+        return std::format("{}  <службове>", instruction.a);
+      }
+      return std::format("{}  {}", instruction.a, chunk.localNames[original]);
     }
     return std::to_string(instruction.a);
+  }
   case Op::LoadGlobal:
   case Op::StoreGlobal:
     if (instruction.a < program.globalNames.size()) {
+      if (!program.globalNames[instruction.a].empty() &&
+          program.globalNames[instruction.a].front() == '$') {
+        return std::format("{}  <службове>", instruction.a);
+      }
       return std::format("{}  {}", instruction.a, program.globalNames[instruction.a]);
     }
     return std::to_string(instruction.a);
@@ -141,8 +150,10 @@ void writeChunk(std::string &out, const CompiledProgram &program, const Chunk &c
   out += "== " + title + " ==\n";
   for (std::size_t index = 0; index < chunk.code.size(); ++index) {
     const Instruction &instruction = chunk.code[index];
-    out += std::format("{:04}  {:<14} {:<24} ; рядок {}\n", index, opName(instruction.op),
-                       operand(program, chunk, instruction), instruction.line);
+    out += std::format("{:04}  {:<14} {:<24} ; рядок {}, діапазон {}:{}-{}:{}\n", index,
+                       opName(instruction.op), operand(program, chunk, instruction),
+                       instruction.line, instruction.span.startLine, instruction.span.startColumn,
+                       instruction.span.endLine, instruction.span.endColumn);
   }
 }
 

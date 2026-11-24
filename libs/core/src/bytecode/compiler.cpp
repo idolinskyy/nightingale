@@ -4,6 +4,10 @@
 #include "internal/names.hpp"
 #include "internal/unicode.hpp"
 
+#include <algorithm>
+#include <cmath>
+#include <optional>
+#include <unordered_set>
 #include <utility>
 
 namespace ngl::core {
@@ -20,6 +24,16 @@ struct LoopJumps {
   std::vector<std::uint32_t> continues;
 };
 
+struct SpanScope {
+  SourceSpan &current;
+  SourceSpan previous;
+
+  SpanScope(SourceSpan &target, SourceSpan next) : current(target), previous(target) {
+    current = next;
+  }
+  ~SpanScope() { current = previous; }
+};
+
 enum class BindingKind { Missing, Ambiguous, Local, Global, Function, Native };
 
 struct Binding {
@@ -28,6 +42,111 @@ struct Binding {
   int arity = 0;
   std::string name;
 };
+
+std::uint32_t reuseLocalSlots(Chunk &chunk, std::uint32_t slotCount, std::uint32_t parameterCount) {
+  if (slotCount <= parameterCount || chunk.code.empty()) {
+    return slotCount;
+  }
+  const std::size_t count = chunk.code.size();
+  if (count > 10000 || slotCount > 4096 || count > 2000000 / slotCount) {
+    return slotCount;
+  }
+  std::vector<std::vector<bool>> live(count, std::vector<bool>(slotCount, false));
+  const auto outgoing = [&](std::size_t position) {
+    std::vector<bool> result(slotCount, false);
+    const Instruction &instruction = chunk.code[position];
+    const auto merge = [&](std::size_t next) {
+      if (next < count) {
+        for (std::size_t slot = 0; slot < slotCount; ++slot) {
+          result[slot] = result[slot] || live[next][slot];
+        }
+      }
+    };
+    if (instruction.op == Op::Jump || instruction.op == Op::JumpIfFalse) {
+      merge(instruction.a);
+    }
+    if (instruction.op != Op::Jump && instruction.op != Op::Return && instruction.op != Op::Halt) {
+      merge(position + 1);
+    }
+    return result;
+  };
+  bool changed = true;
+  while (changed) {
+    changed = false;
+    for (std::size_t position = count; position-- > 0;) {
+      auto incoming = outgoing(position);
+      const Instruction &instruction = chunk.code[position];
+      if (instruction.op == Op::StoreLocal && instruction.a < slotCount) {
+        incoming[instruction.a] = false;
+      } else if (instruction.op == Op::LoadLocal && instruction.a < slotCount) {
+        incoming[instruction.a] = true;
+      }
+      if (incoming != live[position]) {
+        live[position] = std::move(incoming);
+        changed = true;
+      }
+    }
+  }
+  std::vector<std::unordered_set<std::uint32_t>> conflicts(slotCount);
+  const auto conflict = [&](std::uint32_t left, std::uint32_t right) {
+    if (left != right) {
+      conflicts[left].insert(right);
+      conflicts[right].insert(left);
+    }
+  };
+  for (std::uint32_t left = 0; left < slotCount; ++left) {
+    if (!live.front()[left]) {
+      continue;
+    }
+    for (std::uint32_t right = left + 1; right < slotCount; ++right) {
+      if (live.front()[right]) {
+        conflict(left, right);
+      }
+    }
+  }
+  for (std::size_t position = 0; position < count; ++position) {
+    const Instruction &instruction = chunk.code[position];
+    if (instruction.op != Op::StoreLocal || instruction.a >= slotCount) {
+      continue;
+    }
+    const auto after = outgoing(position);
+    for (std::uint32_t slot = 0; slot < slotCount; ++slot) {
+      if (after[slot]) {
+        conflict(instruction.a, slot);
+      }
+    }
+  }
+  std::vector<std::uint32_t> mapping(slotCount, noFieldId);
+  for (std::uint32_t slot = 0; slot < parameterCount; ++slot) {
+    mapping[slot] = slot;
+  }
+  std::uint32_t used = parameterCount;
+  for (std::uint32_t slot = parameterCount; slot < slotCount; ++slot) {
+    std::uint32_t candidate = parameterCount;
+    for (;; ++candidate) {
+      bool available = true;
+      for (const std::uint32_t neighbor : conflicts[slot]) {
+        if (mapping[neighbor] == candidate) {
+          available = false;
+          break;
+        }
+      }
+      if (available) {
+        break;
+      }
+    }
+    mapping[slot] = candidate;
+    used = std::max(used, candidate + 1);
+  }
+  for (Instruction &instruction : chunk.code) {
+    if ((instruction.op == Op::LoadLocal || instruction.op == Op::StoreLocal) &&
+        instruction.a < slotCount) {
+      instruction.b = instruction.a + 1;
+      instruction.a = mapping[instruction.a];
+    }
+  }
+  return used;
+}
 
 class Compiler {
 public:
@@ -77,10 +196,11 @@ private:
   int tempSerial_ = 0;
   std::vector<LoopJumps> loops_;
   NameResolver names_;
+  SourceSpan currentSpan_;
 
   void fail(int line, int column, const std::string &message) {
     if (diagnostics_.size() < 20) {
-      diagnostics_.push_back(Diagnostic{message, line, column});
+      diagnostics_.push_back(Diagnostic{message, line, column, currentSpan_});
     }
   }
 
@@ -91,6 +211,7 @@ private:
     instruction.b = b;
     instruction.line = line;
     instruction.column = column;
+    instruction.span = currentSpan_;
     chunk_->code.push_back(instruction);
     return static_cast<std::uint32_t>(chunk_->code.size() - 1);
   }
@@ -133,6 +254,7 @@ private:
   }
 
   void hoist(const Stmt &statement) {
+    const SpanScope span(currentSpan_, statement.span);
     if (statement.params.size() > 255) {
       fail(statement.line, statement.column, "Забагато параметрів у дії «" + statement.name + "».");
     }
@@ -457,6 +579,7 @@ private:
   }
 
   void compileStmt(const Stmt &statement, bool root) {
+    const SpanScope span(currentSpan_, statement.span);
     switch (statement.kind) {
     case StmtKind::Let:
       compileLet(statement);
@@ -660,7 +783,8 @@ private:
     compileBlock(statement.thenBody);
     emitEmpty(statement.line, statement.column);
     emit(Op::Return, 0, 0, statement.line, statement.column);
-    program_.functions[static_cast<std::size_t>(index)].localCount = localCount_;
+    program_.functions[static_cast<std::size_t>(index)].localCount =
+      reuseLocalSlots(*chunk_, localCount_, static_cast<std::uint32_t>(statement.params.size()));
     program_.functions[static_cast<std::size_t>(index)].arity =
       static_cast<int>(statement.params.size());
     inFunction_ = false;
@@ -669,10 +793,154 @@ private:
     chunk_ = &program_.main;
   }
 
+  [[nodiscard]] std::optional<Constant> foldConstant(const Expr *expr) {
+    if (expr == nullptr) {
+      return std::nullopt;
+    }
+    Constant value;
+    switch (expr->kind) {
+    case ExprKind::Number:
+      value.kind = ConstKind::Number;
+      value.number = expr->number;
+      return std::isfinite(value.number) ? std::optional<Constant>{value} : std::nullopt;
+    case ExprKind::String:
+      value.kind = ConstKind::String;
+      value.text = expr->text;
+      return value;
+    case ExprKind::Bool:
+      value.kind = ConstKind::Bool;
+      value.flag = expr->flag;
+      return value;
+    case ExprKind::Empty:
+      if (expr->flag || lookup(expr->text).kind == BindingKind::Missing) {
+        return value;
+      }
+      return std::nullopt;
+    default:
+      break;
+    }
+    if (expr->kind != ExprKind::Unary && expr->kind != ExprKind::Binary) {
+      return std::nullopt;
+    }
+    if (expr->kids.empty()) {
+      return std::nullopt;
+    }
+    const auto left = foldConstant(expr->kids[0].get());
+    if (!left) {
+      return std::nullopt;
+    }
+    const auto truthyConstant = [](const Constant &constant) {
+      switch (constant.kind) {
+      case ConstKind::Empty:
+        return false;
+      case ConstKind::Bool:
+        return constant.flag;
+      case ConstKind::Number:
+        return std::isfinite(constant.number) && constant.number != 0;
+      case ConstKind::String:
+        return !constant.text.empty();
+      }
+      return false;
+    };
+    if (expr->kind == ExprKind::Unary) {
+      value.kind = ConstKind::Bool;
+      value.flag = !truthyConstant(*left);
+      return value;
+    }
+    if (expr->kids.size() < 2) {
+      return std::nullopt;
+    }
+    const auto right = foldConstant(expr->kids[1].get());
+    if (!right) {
+      return std::nullopt;
+    }
+    if (expr->binary == BinaryOp::And || expr->binary == BinaryOp::Or) {
+      value.kind = ConstKind::Bool;
+      value.flag = expr->binary == BinaryOp::And ? truthyConstant(*left) && truthyConstant(*right)
+                                                 : truthyConstant(*left) || truthyConstant(*right);
+      return value;
+    }
+    if (expr->binary == BinaryOp::Equal || expr->binary == BinaryOp::NotEqual) {
+      bool equal = left->kind == right->kind;
+      if (equal) {
+        switch (left->kind) {
+        case ConstKind::Empty:
+          break;
+        case ConstKind::Bool:
+          equal = left->flag == right->flag;
+          break;
+        case ConstKind::Number:
+          equal = left->number == right->number;
+          break;
+        case ConstKind::String:
+          equal = left->text == right->text;
+          break;
+        }
+      }
+      value.kind = ConstKind::Bool;
+      value.flag = expr->binary == BinaryOp::Equal ? equal : !equal;
+      return value;
+    }
+    if (left->kind != ConstKind::Number || right->kind != ConstKind::Number) {
+      return std::nullopt;
+    }
+    const double lhs = left->number;
+    const double rhs = right->number;
+    if (expr->binary == BinaryOp::Greater || expr->binary == BinaryOp::Less ||
+        expr->binary == BinaryOp::GreaterEqual || expr->binary == BinaryOp::LessEqual) {
+      value.kind = ConstKind::Bool;
+      switch (expr->binary) {
+      case BinaryOp::Greater:
+        value.flag = lhs > rhs;
+        break;
+      case BinaryOp::Less:
+        value.flag = lhs < rhs;
+        break;
+      case BinaryOp::GreaterEqual:
+        value.flag = lhs >= rhs;
+        break;
+      case BinaryOp::LessEqual:
+        value.flag = lhs <= rhs;
+        break;
+      default:
+        break;
+      }
+      return value;
+    }
+    value.kind = ConstKind::Number;
+    switch (expr->binary) {
+    case BinaryOp::Add:
+      value.number = lhs + rhs;
+      break;
+    case BinaryOp::Sub:
+      value.number = lhs - rhs;
+      break;
+    case BinaryOp::Mul:
+      value.number = lhs * rhs;
+      break;
+    case BinaryOp::Div:
+      if (rhs == 0) {
+        return std::nullopt;
+      }
+      value.number = lhs / rhs;
+      break;
+    default:
+      return std::nullopt;
+    }
+    return std::isfinite(value.number) ? std::optional<Constant>{value} : std::nullopt;
+  }
+
   void compileExpr(const Expr *expr) {
     if (expr == nullptr) {
       emitEmpty(1, 1);
       return;
+    }
+    const SpanScope span(currentSpan_, expr->span);
+    if (expr->kind == ExprKind::Binary || expr->kind == ExprKind::Unary) {
+      if (auto constant = foldConstant(expr)) {
+        emitConst(std::move(*constant), expr->line, expr->column);
+        return;
+      }
     }
     switch (expr->kind) {
     case ExprKind::Number: {
@@ -944,13 +1212,20 @@ CompileResult compileSource(std::string_view source,
     result.diagnostics = parsed.diagnostics;
     return result;
   }
-  if (!parsed.diagnostics.empty()) {
-    CompileResult result;
-    result.diagnostics = parsed.diagnostics;
-    return result;
-  }
   Compiler compiler(previousFunctions, previousGlobals, previousFieldSymbols, echo);
-  return compiler.compile(parsed.program);
+  CompileResult result = compiler.compile(parsed.program);
+  result.diagnostics.insert(result.diagnostics.end(), parsed.diagnostics.begin(),
+                            parsed.diagnostics.end());
+  std::stable_sort(result.diagnostics.begin(), result.diagnostics.end(),
+                   [](const Diagnostic &left, const Diagnostic &right) {
+                     return left.line < right.line ||
+                            (left.line == right.line && left.column < right.column);
+                   });
+  if (result.diagnostics.size() > 20) {
+    result.diagnostics.resize(20);
+  }
+  result.ok = result.diagnostics.empty();
+  return result;
 }
 
 } // namespace ngl::core

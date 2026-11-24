@@ -1,15 +1,21 @@
 #include "../apps/gui/src/editor_settings.hpp"
 #include "../apps/gui/src/line_highlighter.hpp"
+#include "../apps/gui/src/source_checker.hpp"
 
 #include <catch2/catch_test_macros.hpp>
 
 #include <QApplication>
+#include <QEventLoop>
 #include <QFontInfo>
 #include <QGuiApplication>
+#include <QSemaphore>
 #include <QTemporaryDir>
 #include <QTextBlock>
 #include <QTextDocument>
 #include <QTextLayout>
+#include <QThreadPool>
+
+#include <stdexcept>
 
 namespace {
 
@@ -275,4 +281,128 @@ TEST_CASE("Editor font dialog previews selection and supports save or cancel", "
   cancelButtons->button(QDialogButtonBox::Cancel)->click();
   REQUIRE(cancelled.result() == QDialog::Rejected);
   REQUIRE(initial.pointSize() == 12);
+}
+
+TEST_CASE("Background checking uses the latest source without executing it", "[gui]") {
+  qputenv("QT_QPA_PLATFORM", "offscreen");
+  int argc = 1;
+  char applicationName[] = "checking-test";
+  char *argv[] = {applicationName, nullptr};
+  QApplication application(argc, argv);
+  QPlainTextEdit editor;
+  QEventLoop loop;
+  ngl::core::RunResult result;
+  int calls = 0;
+  SourceChecker checker(
+    &editor,
+    [&](const ngl::core::RunResult &checked) {
+      result = checked;
+      ++calls;
+      loop.quit();
+    },
+    nullptr, 0);
+  QTimer::singleShot(5000, &loop, &QEventLoop::quit);
+  editor.setPlainText(QStringLiteral("написати невідоме."));
+  editor.setPlainText(QStringLiteral("написати 1 поділити на 0."));
+  loop.exec();
+  REQUIRE(calls == 1);
+  REQUIRE(result.status == ngl::core::RunStatus::Ok);
+  REQUIRE(result.diagnostics.empty());
+
+  QTimer::singleShot(5000, &loop, &QEventLoop::quit);
+  editor.setPlainText(QStringLiteral("написати невідоме."));
+  loop.exec();
+  REQUIRE(calls == 2);
+  REQUIRE(result.status == ngl::core::RunStatus::Error);
+  REQUIRE(result.diagnostics.front().line == 1);
+
+  editor.setPlainText(QStringLiteral("написати інше."));
+  checker.invalidate();
+  QTimer::singleShot(50, &loop, &QEventLoop::quit);
+  loop.exec();
+  REQUIRE(calls == 2);
+}
+
+TEST_CASE("Background checking ignores an older result completed later", "[gui]") {
+  qputenv("QT_QPA_PLATFORM", "offscreen");
+  int argc = 1;
+  char applicationName[] = "checking-test";
+  char *argv[] = {applicationName, nullptr};
+  QApplication application(argc, argv);
+  QThreadPool *pool = QThreadPool::globalInstance();
+  const int previousThreads = pool->maxThreadCount();
+  pool->setMaxThreadCount(2);
+  QSemaphore started;
+  QSemaphore release;
+  QSemaphore finished;
+  QPlainTextEdit editor;
+  QEventLoop loop;
+  ngl::core::RunResult result;
+  int calls = 0;
+  SourceChecker checker(
+    &editor,
+    [&](const ngl::core::RunResult &checked) {
+      result = checked;
+      ++calls;
+      loop.quit();
+    },
+    nullptr, 0,
+    [&](const std::string &source) {
+      if (source == "старий") {
+        started.release();
+        release.acquire();
+      }
+      ngl::core::Engine engine;
+      const auto checked = engine.check(source == "старий" ? "написати невідоме." : source);
+      if (source == "старий") {
+        finished.release();
+      }
+      return checked;
+    });
+  editor.setPlainText(QStringLiteral("старий"));
+  QCoreApplication::processEvents();
+  const bool oldStarted = started.tryAcquire(1, 3000);
+  if (!oldStarted) {
+    release.release();
+  }
+  REQUIRE(oldStarted);
+  QTimer::singleShot(5000, &loop, &QEventLoop::quit);
+  editor.setPlainText(QStringLiteral("написати 1."));
+  loop.exec();
+  release.release();
+  const bool oldFinished = finished.tryAcquire(1, 3000);
+  REQUIRE(oldFinished);
+  QTimer::singleShot(50, &loop, &QEventLoop::quit);
+  loop.exec();
+  pool->setMaxThreadCount(previousThreads);
+  REQUIRE(calls == 1);
+  REQUIRE(result.status == ngl::core::RunStatus::Ok);
+}
+
+TEST_CASE("Background checking reports worker failures", "[gui]") {
+  qputenv("QT_QPA_PLATFORM", "offscreen");
+  int argc = 1;
+  char applicationName[] = "checking-test";
+  char *argv[] = {applicationName, nullptr};
+  QApplication application(argc, argv);
+  QPlainTextEdit editor;
+  QEventLoop loop;
+  ngl::core::RunResult result;
+  int calls = 0;
+  SourceChecker checker(
+    &editor,
+    [&](const ngl::core::RunResult &checked) {
+      result = checked;
+      ++calls;
+      loop.quit();
+    },
+    nullptr, 0,
+    [](const std::string &) -> ngl::core::RunResult { throw std::runtime_error("test failure"); });
+  QTimer::singleShot(5000, &loop, &QEventLoop::quit);
+  editor.setPlainText(QStringLiteral("написати 1."));
+  loop.exec();
+  REQUIRE(calls == 1);
+  REQUIRE(result.status == ngl::core::RunStatus::Error);
+  REQUIRE(result.diagnostics.size() == 1);
+  REQUIRE(result.diagnostics.front().message.find("Не вдалося перевірити") != std::string::npos);
 }

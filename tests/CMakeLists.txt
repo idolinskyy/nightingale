@@ -24,6 +24,8 @@ add_executable(unit_tests
 target_compile_definitions(unit_tests PRIVATE
     NIGHTINGALE_EXAMPLE_PATH="${PROJECT_SOURCE_DIR}/examples/можливості.слв")
 
+target_include_directories(unit_tests PRIVATE "${PROJECT_SOURCE_DIR}/libs/core/src")
+
 target_link_libraries(unit_tests PRIVATE
     nightingale::Core
     Project::Options
@@ -32,9 +34,9 @@ target_link_libraries(unit_tests PRIVATE
 )
 
 if(BUILD_GUI)
-    find_package(Qt6 REQUIRED COMPONENTS Widgets)
+    find_package(Qt6 REQUIRED COMPONENTS Widgets Concurrent)
     target_sources(unit_tests PRIVATE test_gui.cpp)
-    target_link_libraries(unit_tests PRIVATE Qt6::Widgets)
+    target_link_libraries(unit_tests PRIVATE Qt6::Widgets Qt6::Concurrent)
 endif()
 
 include(Catch)

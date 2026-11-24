@@ -57,11 +57,42 @@ demonstrates lists, records, loops, logic, and conversions.
 ```
 
 Bytecode is not written to a file while the instruction set is still moving.
-`--розібрати` prints it. Each instruction keeps the source line. The machine
+`--розібрати` prints it. Each instruction keeps a source span. The machine
 checks a stop flag between instructions, which is how the editor halts a run.
 
 Values are dynamic: number, text, bool (`так` / `ні`), list, record, and empty.
 Unknown names and the wrong number of arguments are rejected before execution.
+
+## Checking And Bytecode
+
+`Engine::check(source)` parses and compiles without running the machine: it
+does not print, read input, or change a REPL session. It returns a `RunResult`
+with status and diagnostics, like `run`. The command has no separate check
+mode; the editor calls it on a background thread after a short typing pause
+and discards results for older text. While a program runs, execution errors
+are shown; text changed during the run is checked again afterward. Background
+checking neither executes the program nor requires saving the file.
+
+One call returns up to 20 diagnostics in source order. The parser attempts to
+recover after a period or block end and report later sentences. Malformed
+sentences are not compiled, so subsequent messages may also mention names
+whose declarations could not be processed. Programs with errors are not run.
+
+Tokens, AST nodes, bytecode instructions, and diagnostics carry start and end
+positions. Lines and columns are one-based; columns count Unicode code points,
+and the end position is exclusive. A diagnostic's existing `line` and `column`
+identify the reported position, while `span` covers the relevant token,
+expression, or sentence. `--розібрати` shows both. Internal loop slots appear
+as `<службове>`, not as user-defined names.
+The command and editor error list also show nonempty diagnostic ranges as
+`start_line:column-end_line:column`.
+
+The compiler can fold constant numeric, logical, and comparison expressions.
+Calls, input, division by zero, and computations that do not yield a finite
+number remain for execution. Local slots in actions can be reused after values
+are no longer live; the analysis accounts for branches and loops and keeps
+parameter slots. It is skipped for very large actions, changing only frame
+size, not behavior.
 
 ## Name Forms
 
@@ -200,7 +231,8 @@ With no arguments the command reads a line at a time and remembers names.
 
 `nightingale-gui` is a Qt Widgets window: highlighting, open and save of
 `.слв` files, run on a background thread, stop, an output pane, and an error
-list that moves the cursor to the reported line. The window starts with the
+list that moves the cursor to the reported line. The editor checks changed text
+without executing it and updates the error list. The window starts with the
 language features example. Input is disabled there by default: to try
 `прочитати` through the command, change `нехай читати це ні` to
 `нехай читати це так`. The editor calls the same `Engine` as the command.
@@ -229,7 +261,7 @@ and `editor/fontSize`. Invalid stored values fall back to their defaults.
 - CMake 3.25 or newer, Ninja, and Git.
 - A C++23 compiler and standard library, including `<format>` and `<print>`.
   This tree is tested with GCC 16 and libstdc++ 16 on Linux.
-- Qt 6 Widgets, including moc. On Debian or Ubuntu the package is usually
+- Qt 6 Widgets and Concurrent, including moc. On Debian or Ubuntu the package is usually
   `qt6-base-dev`. Qt is not downloaded by the project.
 - Optional: Hunspell development files and the UTF-8 Ukrainian `uk_UA.aff`
   and `uk_UA.dic` files. On Debian or Ubuntu these are usually provided by

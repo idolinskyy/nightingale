@@ -30,6 +30,8 @@ private:
 
 class Engine {
 public:
+  [[nodiscard]] RunResult check(std::string_view source) const;
+
   [[nodiscard]] RunResult run(std::string_view source, std::ostream &output,
                               const std::atomic<bool> *stop = nullptr,
                               std::istream *input = nullptr) const;

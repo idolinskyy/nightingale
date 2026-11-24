@@ -47,3 +47,50 @@ TEST_CASE("Parser keeps an unfinished block incomplete", "[parser]") {
   REQUIRE(result.incomplete);
   REQUIRE(result.diagnostics.empty());
 }
+
+TEST_CASE("Parser recovers after a stray block end and reports later errors", "[parser]") {
+  const auto result = ngl::core::parse("кінець.\nнехай x це .\nнехай y це .\n");
+  REQUIRE(result.diagnostics.size() == 3);
+  REQUIRE(result.diagnostics[0].line == 1);
+  REQUIRE(result.diagnostics[1].line == 2);
+  REQUIRE(result.diagnostics[2].line == 3);
+}
+
+TEST_CASE("AST spans cover grouped multiline expressions and their statements", "[parser]") {
+  const auto result = ngl::core::parse("нехай x це (2 додати\n  3).\n");
+  REQUIRE(result.diagnostics.empty());
+  REQUIRE(result.program.statements.size() == 1);
+  const auto &statement = *result.program.statements.front();
+  REQUIRE(statement.span.startLine == 1);
+  REQUIRE(statement.span.startColumn == 1);
+  REQUIRE(statement.span.endLine == 2);
+  REQUIRE(statement.span.endColumn == 6);
+  REQUIRE(statement.expr != nullptr);
+  REQUIRE(statement.expr->span.startLine == 1);
+  REQUIRE(statement.expr->span.startColumn == 12);
+  REQUIRE(statement.expr->span.endLine == 2);
+  REQUIRE(statement.expr->span.endColumn == 5);
+  REQUIRE(statement.expr->kids[1]->span.startLine == 2);
+  REQUIRE(statement.expr->kids[1]->span.startColumn == 3);
+  REQUIRE(statement.expr->kids[1]->span.endColumn == 4);
+}
+
+TEST_CASE("Intermediate binary expressions retain their own source spans", "[parser]") {
+  const auto result = ngl::core::parse("написати 1 додати 2 додати 3.");
+  REQUIRE(result.diagnostics.empty());
+  const auto &expression = *result.program.statements.front()->args.front();
+  REQUIRE(expression.span.startColumn == 10);
+  REQUIRE(expression.span.endColumn == 29);
+  REQUIRE(expression.kids.front()->span.startColumn == 10);
+  REQUIRE(expression.kids.front()->span.endColumn == 20);
+}
+
+TEST_CASE("Lexer errors do not hide later parser errors", "[parser]") {
+  const auto result = ngl::core::parse("нехай x це @.\nнехай y це .\n");
+  REQUIRE(result.diagnostics.size() >= 2);
+  REQUIRE(result.diagnostics.front().line == 1);
+  REQUIRE(result.diagnostics.front().message.find("Неочікуваний символ") != std::string::npos);
+  REQUIRE(result.diagnostics.back().line == 2);
+  REQUIRE(result.diagnostics.back().span.startLine == 2);
+  REQUIRE(result.diagnostics.back().span.startColumn == 12);
+}

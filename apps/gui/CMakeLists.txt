@@ -1,4 +1,4 @@
-find_package(Qt6 REQUIRED COMPONENTS Widgets)
+find_package(Qt6 REQUIRED COMPONENTS Widgets Concurrent)
 
 qt_add_executable(gui_app src/main.cpp)
 
@@ -18,6 +18,7 @@ set_target_properties(gui_app PROPERTIES
 target_link_libraries(gui_app PRIVATE
     nightingale::Core
     Qt6::Widgets
+    Qt6::Concurrent
     Project::Options
     Project::Warnings
     Project::StrictWarnings

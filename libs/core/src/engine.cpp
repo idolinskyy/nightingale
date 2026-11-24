@@ -48,6 +48,10 @@ RunResult fromExec(const ExecResult &executed) {
 
 } // namespace
 
+RunResult Engine::check(std::string_view source) const {
+  return fromCompile(compileSource(source, nullptr, nullptr, nullptr, false, false));
+}
+
 RunResult Engine::run(std::string_view source, std::ostream &output, const std::atomic<bool> *stop,
                       std::istream *input) const {
   const CompileResult compiled = compileSource(source, nullptr, nullptr, nullptr, false, false);

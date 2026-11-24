@@ -1,5 +1,7 @@
 #pragma once
 
+#include "core/diagnostic.hpp"
+
 #include <memory>
 #include <string>
 #include <vector>
@@ -42,6 +44,7 @@ struct Expr {
   ExprKind kind = ExprKind::Number;
   int line = 1;
   int column = 1;
+  SourceSpan span;
   double number = 0;
   bool flag = false;
   std::string text;
@@ -69,6 +72,7 @@ struct Stmt {
   StmtKind kind = StmtKind::ExprStmt;
   int line = 1;
   int column = 1;
+  SourceSpan span;
   std::string name;
   std::vector<std::string> params;
   std::unique_ptr<Expr> expr;

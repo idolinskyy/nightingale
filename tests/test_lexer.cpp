@@ -68,3 +68,21 @@ TEST_CASE("Lexer decodes escapes only in double-quoted strings", "[lexer]") {
   REQUIRE(ngl::core::isHighlightWord("літера"));
   REQUIRE_FALSE(ngl::core::isHighlightWord("номер"));
 }
+
+TEST_CASE("Lexer records exclusive source ends for Unicode and multiword tokens", "[lexer]") {
+  const auto result = ngl::core::lex("написати «Їжак».\n2 не // коментар\n менша за 3.");
+  REQUIRE(result.diagnostics.empty());
+  const auto &text = result.tokens[1];
+  REQUIRE(text.kind == TokenKind::String);
+  REQUIRE(text.line == 1);
+  REQUIRE(text.column == 10);
+  REQUIRE(text.endLine == 1);
+  REQUIRE(text.endColumn == 16);
+  const auto &comparison = result.tokens[4];
+  REQUIRE(comparison.kind == TokenKind::GreaterEqual);
+  REQUIRE(comparison.line == 2);
+  REQUIRE(comparison.column == 3);
+  REQUIRE(comparison.endLine == 3);
+  REQUIRE(comparison.endColumn == 10);
+  REQUIRE(result.tokens.back().endColumn == result.tokens.back().column);
+}

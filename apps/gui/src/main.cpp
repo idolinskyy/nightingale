@@ -2,6 +2,7 @@
 
 #include "editor_settings.hpp"
 #include "line_highlighter.hpp"
+#include "source_checker.hpp"
 
 #include <QAction>
 #include <QApplication>
@@ -165,6 +166,14 @@ public:
     }
     loading_ = false;
     dirty_ = false;
+    checker_ = new SourceChecker(
+      editor_,
+      [this](const ngl::core::RunResult &result) {
+        if (!running_) {
+          showDiagnostics(result.diagnostics);
+        }
+      },
+      this);
     updateTitle();
     updateCursor();
   }
@@ -287,6 +296,8 @@ private:
     if (running_) {
       return;
     }
+    checker_->invalidate();
+    runningRevision_ = checker_->revision();
     joinWorker();
     stop_.store(false);
     shared_ = std::make_shared<SharedRun>();
@@ -342,14 +353,7 @@ private:
     running_ = false;
     runAction_->setEnabled(true);
     stopAction_->setEnabled(false);
-    errors_->clear();
-    for (const auto &diagnostic : diagnostics) {
-      auto *item =
-        new QListWidgetItem(QString::fromStdString(ngl::core::formatDiagnostic(diagnostic)));
-      item->setData(Qt::UserRole, diagnostic.line);
-      item->setData(Qt::UserRole + 1, diagnostic.column);
-      errors_->addItem(item);
-    }
+    showDiagnostics(diagnostics);
     if (status == ngl::core::RunStatus::Stopped) {
       statusLabel_->setText(QStringLiteral("Зупинено"));
       output_->appendPlainText(QStringLiteral("Зупинено."));
@@ -357,6 +361,20 @@ private:
       statusLabel_->setText(QStringLiteral("Помилка"));
     } else {
       statusLabel_->setText(QStringLiteral("Готово"));
+    }
+    if (checker_->revision() != runningRevision_) {
+      checker_->schedule();
+    }
+  }
+
+  void showDiagnostics(const std::vector<ngl::core::Diagnostic> &diagnostics) {
+    errors_->clear();
+    for (const auto &diagnostic : diagnostics) {
+      auto *item =
+        new QListWidgetItem(QString::fromStdString(ngl::core::formatDiagnostic(diagnostic)));
+      item->setData(Qt::UserRole, diagnostic.line);
+      item->setData(Qt::UserRole + 1, diagnostic.column);
+      errors_->addItem(item);
     }
   }
 
@@ -400,6 +418,8 @@ private:
   QAction *stopAction_ = nullptr;
   QTimer *timer_ = nullptr;
   LineHighlighter *highlighter_ = nullptr;
+  SourceChecker *checker_ = nullptr;
+  std::uint64_t runningRevision_ = 0;
   QString path_;
   bool dirty_ = false;
   bool loading_ = false;

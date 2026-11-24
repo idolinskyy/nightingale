@@ -4,6 +4,7 @@
 #include "internal/names.hpp"
 #include "internal/unicode.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <format>
 #include <utility>
@@ -35,6 +36,12 @@ public:
       }
       if (panic_) {
         synchronize();
+        if (check(TokenKind::EndBlock)) {
+          advance();
+          if (check(TokenKind::Period)) {
+            advance();
+          }
+        }
       }
       if (result_.incomplete) {
         break;
@@ -93,7 +100,9 @@ private:
     }
     panic_ = true;
     if (result_.diagnostics.size() < 20) {
-      result_.diagnostics.push_back(Diagnostic{message, token.line, token.column});
+      result_.diagnostics.push_back(
+        Diagnostic{message, token.line, token.column,
+                   SourceSpan{token.line, token.column, token.endLine, token.endColumn}});
     }
   }
 
@@ -131,6 +140,9 @@ private:
 
   void synchronize() {
     panic_ = false;
+    if (current_ > 0 && tokens_[current_ - 1].kind == TokenKind::Period) {
+      return;
+    }
     while (!check(TokenKind::End) && !check(TokenKind::Period) && !check(TokenKind::EndBlock)) {
       advance();
     }
@@ -144,12 +156,28 @@ private:
     expr->kind = kind;
     expr->line = token.line;
     expr->column = token.column;
+    expr->span = SourceSpan{token.line, token.column, token.endLine, token.endColumn};
     expr->text = token.text;
     expr->number = token.number;
     return expr;
   }
 
   StmtPtr parseStatement() {
+    const Token start = peek();
+    const std::size_t begin = current_;
+    const std::size_t diagnosticCount = result_.diagnostics.size();
+    StmtPtr statement = parseStatementBody();
+    if (result_.diagnostics.size() != diagnosticCount) {
+      return nullptr;
+    }
+    if (statement) {
+      const Token &end = current_ > begin ? tokens_[current_ - 1] : start;
+      statement->span = SourceSpan{start.line, start.column, end.endLine, end.endColumn};
+    }
+    return statement;
+  }
+
+  StmtPtr parseStatementBody() {
     if (check(TokenKind::Let)) {
       return parseLet();
     }
@@ -395,6 +423,8 @@ private:
   ExprPtr parseExpression() { return parsePrecedence(Prec::Or); }
 
   ExprPtr parsePrecedence(Prec minimum) {
+    const Token start = peek();
+    const std::size_t begin = current_;
     ExprPtr left = parseUnary();
     while (left && infixPrec(peek().kind) >= precValue(minimum)) {
       const Token op = advance();
@@ -406,9 +436,15 @@ private:
       binary->line = op.line;
       binary->column = op.column;
       binary->text = op.text;
+      const Token &end = current_ > begin ? tokens_[current_ - 1] : start;
+      binary->span = SourceSpan{start.line, start.column, end.endLine, end.endColumn};
       binary->kids.push_back(std::move(left));
       binary->kids.push_back(std::move(right));
       left = std::move(binary);
+    }
+    if (left) {
+      const Token &end = current_ > begin ? tokens_[current_ - 1] : start;
+      left->span = SourceSpan{start.line, start.column, end.endLine, end.endColumn};
     }
     return left;
   }
@@ -865,13 +901,19 @@ void dumpExpr(const Expr *expr, std::string &out, int indent) {
 
 ParseResult parse(std::string_view source, bool allowIncomplete) {
   const LexResult lexed = lex(source);
-  if (!lexed.diagnostics.empty()) {
-    ParseResult result;
-    result.diagnostics = lexed.diagnostics;
-    return result;
+  Parser parser(lexed.tokens, allowIncomplete && lexed.diagnostics.empty());
+  ParseResult result = parser.parse();
+  result.diagnostics.insert(result.diagnostics.end(), lexed.diagnostics.begin(),
+                            lexed.diagnostics.end());
+  std::stable_sort(result.diagnostics.begin(), result.diagnostics.end(),
+                   [](const Diagnostic &left, const Diagnostic &right) {
+                     return left.line < right.line ||
+                            (left.line == right.line && left.column < right.column);
+                   });
+  if (result.diagnostics.size() > 20) {
+    result.diagnostics.resize(20);
   }
-  Parser parser(lexed.tokens, allowIncomplete);
-  return parser.parse();
+  return result;
 }
 
 std::string dumpProgram(const ProgramAst &program) {
