@@ -11,6 +11,7 @@ namespace ngl::core {
 struct Session::State {
   std::vector<CompiledFunction> functions;
   std::vector<std::string> globalNames;
+  std::vector<std::string> fieldSymbols;
   std::vector<Value> globals;
   std::string buffer;
 };
@@ -49,7 +50,7 @@ RunResult fromExec(const ExecResult &executed) {
 
 RunResult Engine::run(std::string_view source, std::ostream &output, const std::atomic<bool> *stop,
                       std::istream *input) const {
-  const CompileResult compiled = compileSource(source, nullptr, nullptr, false, false);
+  const CompileResult compiled = compileSource(source, nullptr, nullptr, nullptr, false, false);
   if (!compiled.ok) {
     return fromCompile(compiled);
   }
@@ -64,8 +65,8 @@ RunResult Engine::evaluate(std::string_view line, Session &session, std::ostream
   if (state.buffer.empty() || state.buffer.back() != '\n') {
     state.buffer.push_back('\n');
   }
-  const CompileResult compiled =
-    compileSource(state.buffer, &state.functions, &state.globalNames, true, true);
+  const CompileResult compiled = compileSource(state.buffer, &state.functions, &state.globalNames,
+                                               &state.fieldSymbols, true, true);
   if (compiled.incomplete) {
     return fromCompile(compiled);
   }
@@ -79,12 +80,13 @@ RunResult Engine::evaluate(std::string_view line, Session &session, std::ostream
   RunResult result = fromExec(execute(compiled.program, state.globals, output, input, stop));
   state.functions = compiled.program.functions;
   state.globalNames = compiled.program.globalNames;
+  state.fieldSymbols = compiled.program.fieldSymbols;
   state.buffer.clear();
   return result;
 }
 
 RunResult Engine::disassemble(std::string_view source, std::ostream &output) const {
-  const CompileResult compiled = compileSource(source, nullptr, nullptr, false, false);
+  const CompileResult compiled = compileSource(source, nullptr, nullptr, nullptr, false, false);
   if (!compiled.ok) {
     return fromCompile(compiled);
   }

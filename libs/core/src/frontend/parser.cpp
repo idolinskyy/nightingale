@@ -56,10 +56,13 @@ private:
 
   [[nodiscard]] bool check(TokenKind kind) const { return peek().kind == kind; }
 
-  [[nodiscard]] bool isName() const {
-    return check(TokenKind::Identifier) || check(TokenKind::Element) || check(TokenKind::Empty) ||
-           check(TokenKind::Break) || check(TokenKind::Continue) || check(TokenKind::Remove);
+  [[nodiscard]] static bool isNameKind(TokenKind kind) {
+    return kind == TokenKind::Identifier || kind == TokenKind::Element ||
+           kind == TokenKind::Empty || kind == TokenKind::Break || kind == TokenKind::Continue ||
+           kind == TokenKind::Remove;
   }
+
+  [[nodiscard]] bool isName() const { return isNameKind(peek().kind); }
 
   [[nodiscard]] const Token &next() const {
     if (current_ + 1 < tokens_.size()) {
@@ -106,6 +109,7 @@ private:
   [[nodiscard]] static bool startsExpression(TokenKind kind) {
     switch (kind) {
     case TokenKind::Number:
+    case TokenKind::LeftParen:
     case TokenKind::String:
     case TokenKind::True:
     case TokenKind::False:
@@ -421,6 +425,12 @@ private:
   }
 
   ExprPtr parsePrimary() {
+    if (check(TokenKind::LeftParen)) {
+      advance();
+      ExprPtr grouped = parseExpression();
+      expect(TokenKind::RightParen);
+      return grouped;
+    }
     if (check(TokenKind::Element)) {
       const Token start = advance();
       if (check(TokenKind::With)) {
@@ -469,10 +479,59 @@ private:
     }
     if (isName()) {
       const Token name = advance();
+      const std::string folded = lowerUtf8(name.text);
+      if (folded == "порожній" && check(TokenKind::Identifier) &&
+          lowerUtf8(peek().text) == "запис") {
+        advance();
+        return makeExpr(ExprKind::Record, name);
+      }
+      if (nounKey(name.text) == nounKey("поле") && isName() && current_ + 1 < tokens_.size() &&
+          tokens_[current_ + 1].kind == TokenKind::Identifier &&
+          (lowerUtf8(tokens_[current_ + 1].text) == "у" ||
+           lowerUtf8(tokens_[current_ + 1].text) == "в")) {
+        auto field = makeExpr(ExprKind::Field, name);
+        field->text = advance().text;
+        advance();
+        field->kids.push_back(parsePrecedence(static_cast<Prec>(precValue(Prec::Product) + 1)));
+        return field;
+      }
+      if (folded == "запис" && check(TokenKind::With) && current_ + 2 < tokens_.size()) {
+        const Token &field = tokens_[current_ + 1];
+        if (field.kind == TokenKind::LeftParen && current_ + 4 < tokens_.size() &&
+            isNameKind(tokens_[current_ + 2].kind) &&
+            tokens_[current_ + 3].kind == TokenKind::RightParen &&
+            startsExpression(tokens_[current_ + 4].kind)) {
+          return parseRecord(name);
+        }
+        if (field.kind == TokenKind::Identifier && startsExpression(tokens_[current_ + 2].kind)) {
+          const std::string fieldName = lowerUtf8(field.text);
+          if (nounKey(fieldName) != lengthKey() && nounKey(fieldName) != nounKey("поле") &&
+              fieldName != "кількість" && fieldName != "текст" && fieldName != "число" &&
+              fieldName != "літера" && fieldName != "порожній") {
+            return parseRecord(name);
+          }
+        }
+      }
       if (check(TokenKind::With)) {
         return parseCall(name);
       }
-      const std::string folded = lowerUtf8(name.text);
+      if (folded == "запис") {
+        auto record = makeExpr(ExprKind::Record, name);
+        record->flag = true;
+        return record;
+      }
+      if (folded == "літера" && startsExpression()) {
+        auto character = makeExpr(ExprKind::Character, name);
+        character->kids.push_back(parseExpression());
+        if (!check(TokenKind::Identifier) ||
+            (lowerUtf8(peek().text) != "у" && lowerUtf8(peek().text) != "в")) {
+          errorAt(peek(), "Очікувалося «у» перед текстом.");
+          return character;
+        }
+        advance();
+        character->kids.push_back(parsePrecedence(static_cast<Prec>(precValue(Prec::Product) + 1)));
+        return character;
+      }
       if ((folded == "кількість" || folded == "текст" || folded == "число") && startsExpression()) {
         auto call = makeExpr(ExprKind::NativeCall, name);
         call->kids.push_back(parsePrecedence(static_cast<Prec>(precValue(Prec::Product) + 1)));
@@ -507,6 +566,31 @@ private:
       list->kids.push_back(parseExpression());
     }
     return list;
+  }
+
+  ExprPtr parseRecord(const Token &start) {
+    advance();
+    auto record = makeExpr(ExprKind::Record, start);
+    do {
+      const bool groupedName = check(TokenKind::LeftParen);
+      if (groupedName) {
+        advance();
+      }
+      if (!isName()) {
+        errorAt(peek(), "Очікувалося ім'я поля.");
+        return record;
+      }
+      record->fields.push_back(advance().text);
+      if (groupedName) {
+        expect(TokenKind::RightParen);
+      }
+      record->kids.push_back(parseExpression());
+      if (!check(TokenKind::Comma) && !check(TokenKind::AndAlso)) {
+        break;
+      }
+      advance();
+    } while (!incomplete_ && !panic_);
+    return record;
   }
 
   ExprPtr parseCall(const Token &name) {
@@ -755,6 +839,24 @@ void dumpExpr(const Expr *expr, std::string &out, int indent) {
     for (const auto &kid : expr->kids) {
       dumpExpr(kid.get(), out, indent + 2);
     }
+    break;
+  case ExprKind::Character:
+    out += "літера\n";
+    for (const auto &kid : expr->kids) {
+      dumpExpr(kid.get(), out, indent + 2);
+    }
+    break;
+  case ExprKind::Record:
+    out += "запис\n";
+    for (std::size_t index = 0; index < expr->kids.size(); ++index) {
+      writeIndent(out, indent + 2);
+      out += expr->fields[index] + "\n";
+      dumpExpr(expr->kids[index].get(), out, indent + 4);
+    }
+    break;
+  case ExprKind::Field:
+    out += "поле " + expr->text + "\n";
+    dumpExpr(expr->kids.empty() ? nullptr : expr->kids.front().get(), out, indent + 2);
     break;
   }
 }

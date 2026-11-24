@@ -1,9 +1,9 @@
 #pragma once
 
 #include <memory>
-#include <optional>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace ngl::core {
 
@@ -19,7 +19,7 @@ public:
   NameResolver &operator=(const NameResolver &) = delete;
 
   [[nodiscard]] bool hasDictionary() const;
-  [[nodiscard]] std::optional<std::string> stem(std::string_view word);
+  [[nodiscard]] std::vector<std::string> stems(std::string_view word);
 
 private:
   struct State;

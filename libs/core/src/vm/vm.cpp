@@ -4,11 +4,38 @@
 
 #include <charconv>
 #include <iostream>
+#include <limits>
+#include <optional>
 #include <string_view>
 #include <utility>
 
 namespace ngl::core {
 namespace {
+
+[[nodiscard]] std::optional<std::size_t> findRecordField(const Record &record,
+                                                         const FieldName &field) {
+  const auto find = [](const auto &map, std::uint32_t key) -> std::optional<std::size_t> {
+    const auto entry = map.find(key);
+    return entry == map.end() ? std::nullopt : std::optional<std::size_t>{entry->second};
+  };
+  auto index = find(record.exact, field.exact);
+  if (!index) {
+    index = find(record.keys, field.key);
+  }
+  if (index) {
+    return index;
+  }
+  for (const std::uint32_t stem : field.stems) {
+    const auto candidate = find(record.stems, stem);
+    if (candidate) {
+      if (index || *candidate == std::numeric_limits<std::size_t>::max()) {
+        return std::numeric_limits<std::size_t>::max();
+      }
+      index = candidate;
+    }
+  }
+  return index;
+}
 
 [[nodiscard]] std::string showValue(const Value &value) {
   switch (value.kind) {
@@ -31,6 +58,41 @@ namespace {
       }
     }
     text += "]";
+    return text;
+  }
+  case ValueKind::Record: {
+    std::string text = "запис";
+    if (value.record && !value.record->names.empty()) {
+      text += " з ";
+      for (std::size_t index = 0; index < value.record->names.size(); ++index) {
+        if (index != 0) {
+          text += index + 1 == value.record->names.size() ? " та " : ", ";
+        }
+        text += value.record->names[index].spelling + " ";
+        const Value &field = value.record->values[index];
+        if (field.kind == ValueKind::String && field.text.find("»") == std::string::npos &&
+            field.text.find('\n') == std::string::npos) {
+          text += "«" + field.text + "»";
+        } else if (field.kind == ValueKind::String) {
+          text += '"';
+          for (const char character : field.text) {
+            if (character == '\\' || character == '"') {
+              text += '\\';
+              text += character;
+            } else if (character == '\n') {
+              text += "\\n";
+            } else {
+              text += character;
+            }
+          }
+          text += '"';
+        } else if (field.kind == ValueKind::Record) {
+          text += "(" + showValue(field) + ")";
+        } else {
+          text += showValue(field);
+        }
+      }
+    }
     return text;
   }
   }
@@ -64,6 +126,25 @@ namespace {
     }
     return true;
   }
+  case ValueKind::Record: {
+    if (!left.record || !right.record) {
+      return left.record == right.record;
+    }
+    if (left.record->names.size() != right.record->names.size()) {
+      return false;
+    }
+    std::vector<bool> matched(right.record->names.size(), false);
+    for (std::size_t index = 0; index < left.record->names.size(); ++index) {
+      const FieldName &field = left.record->names[index];
+      const auto other = findRecordField(*right.record, field);
+      if (!other || *other == std::numeric_limits<std::size_t>::max() || matched[*other] ||
+          !sameValue(left.record->values[index], right.record->values[*other])) {
+        return false;
+      }
+      matched[*other] = true;
+    }
+    return true;
+  }
   }
   return false;
 }
@@ -80,6 +161,8 @@ namespace {
     return !value.text.empty();
   case ValueKind::List:
     return value.list && !value.list->empty();
+  case ValueKind::Record:
+    return value.record && !value.record->names.empty();
   }
   return false;
 }
@@ -250,6 +333,15 @@ private:
     case Op::ListElement:
       listElement(instruction);
       break;
+    case Op::TextCharacter:
+      textCharacter(instruction);
+      break;
+    case Op::MakeRecord:
+      makeRecord(instruction, chunk);
+      break;
+    case Op::RecordField:
+      recordField(instruction, chunk);
+      break;
     case Op::ListAppend:
     case Op::ListRemove:
       changeList(instruction);
@@ -398,6 +490,67 @@ private:
     push(std::move(value));
   }
 
+  void makeRecord(const Instruction &instruction, const Chunk &chunk) {
+    if (instruction.a >= chunk.recordFields.size()) {
+      fail(instruction, "Внутрішня помилка виконання.");
+      return;
+    }
+    const auto &fields = chunk.recordFields[instruction.a];
+    if (stack_.size() < fields.size()) {
+      fail(instruction, "Внутрішня помилка виконання.");
+      return;
+    }
+    auto record = std::make_shared<Record>();
+    record->names = fields;
+    record->values.resize(fields.size());
+    const auto addField = [](auto &map, std::uint32_t key, std::size_t index) {
+      if (key == noFieldId) {
+        return;
+      }
+      const auto [entry, inserted] = map.emplace(key, index);
+      if (!inserted) {
+        entry->second = std::numeric_limits<std::size_t>::max();
+      }
+    };
+    for (std::size_t index = 0; index < fields.size(); ++index) {
+      addField(record->exact, fields[index].exact, index);
+      addField(record->keys, fields[index].key, index);
+      for (const std::uint32_t stem : fields[index].stems) {
+        addField(record->stems, stem, index);
+      }
+    }
+    for (std::size_t index = fields.size(); index-- > 0;) {
+      record->values[index] = pop(instruction);
+    }
+    Value value;
+    value.kind = ValueKind::Record;
+    value.record = std::move(record);
+    push(std::move(value));
+  }
+
+  void recordField(const Instruction &instruction, const Chunk &chunk) {
+    const Value value = pop(instruction);
+    if (value.kind != ValueKind::Record || !value.record) {
+      fail(instruction, "Очікувався запис.");
+      return;
+    }
+    if (instruction.a >= chunk.fieldReferences.size()) {
+      fail(instruction, "Внутрішня помилка виконання.");
+      return;
+    }
+    const FieldName &field = chunk.fieldReferences[instruction.a];
+    const auto index = findRecordField(*value.record, field);
+    if (!index) {
+      fail(instruction, "Невідоме поле «" + field.spelling + "».");
+      return;
+    }
+    if (*index == std::numeric_limits<std::size_t>::max()) {
+      fail(instruction, "Неоднозначне поле «" + field.spelling + "».");
+      return;
+    }
+    push(value.record->values[*index]);
+  }
+
   void listElement(const Instruction &instruction) {
     const Value list = pop(instruction);
     const Value index = pop(instruction);
@@ -414,8 +567,41 @@ private:
     push((*list.list)[static_cast<std::size_t>(index.number - 1)]);
   }
 
+  void textCharacter(const Instruction &instruction) {
+    const Value text = pop(instruction);
+    const Value index = pop(instruction);
+    if (text.kind != ValueKind::String) {
+      fail(instruction, "Очікувався текст.");
+      return;
+    }
+    bool valid = true;
+    const std::u32string letters = decodeUtf8(text.text, valid);
+    if (!valid) {
+      fail(instruction, "Текст не є коректним UTF-8.");
+      return;
+    }
+    if (index.kind != ValueKind::Number || !std::isfinite(index.number) || index.number < 1 ||
+        index.number != std::trunc(index.number) ||
+        index.number > static_cast<double>(letters.size())) {
+      fail(instruction, "Індекс літери має бути цілим числом у межах тексту.");
+      return;
+    }
+    Value result;
+    result.kind = ValueKind::String;
+    result.text = toUtf8(std::u32string(1, letters[static_cast<std::size_t>(index.number - 1)]));
+    push(std::move(result));
+  }
+
   [[nodiscard]] bool containsList(const Value &value,
                                   const std::shared_ptr<std::vector<Value>> &target) const {
+    if (value.kind == ValueKind::Record && value.record) {
+      for (const Value &field : value.record->values) {
+        if (containsList(field, target)) {
+          return true;
+        }
+      }
+      return false;
+    }
     if (value.kind != ValueKind::List || !value.list) {
       return false;
     }
@@ -499,6 +685,8 @@ private:
         result.number = static_cast<double>(decodeUtf8(args[0].text, ok).size());
       } else if (args[0].kind == ValueKind::List) {
         result.number = args[0].list ? static_cast<double>(args[0].list->size()) : 0;
+      } else if (args[0].kind == ValueKind::Record) {
+        result.number = args[0].record ? static_cast<double>(args[0].record->names.size()) : 0;
       } else {
         fail(instruction, "Довжина визначена для тексту і списку.");
         return;

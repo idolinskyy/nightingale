@@ -1,5 +1,6 @@
 #include <core/engine.hpp>
 
+#include "editor_settings.hpp"
 #include "line_highlighter.hpp"
 
 #include <QAction>
@@ -14,6 +15,7 @@
 #include <QMainWindow>
 #include <QMenuBar>
 #include <QMessageBox>
+#include <QPalette>
 #include <QPlainTextEdit>
 #include <QSplitter>
 #include <QStatusBar>
@@ -81,11 +83,11 @@ public:
     output_->setPlaceholderText(QStringLiteral("Вивід програми"));
     errors_->setAlternatingRowColors(true);
 
-    QFont font(QStringLiteral("DejaVu Sans Mono"), 12);
-    font.setStyleHint(QFont::Monospace);
-    editor_->setFont(font);
-    output_->setFont(font);
-    highlighter_ = new LineHighlighter(editor_->document());
+    QSettings settings(QStringLiteral("Nightingale"), QStringLiteral("Nightingale"));
+    editor_->setFont(loadEditorFont(settings));
+    output_->setFont(defaultEditorFont());
+    highlighter_ =
+      new LineHighlighter(editor_->document(), editor_->palette().color(QPalette::Base));
     highlighter_->setParent(this);
 
     auto *bottom = new QSplitter(Qt::Horizontal, this);
@@ -122,6 +124,8 @@ public:
     auto *runMenu = menuBar()->addMenu(QStringLiteral("Виконання"));
     runMenu->addAction(runAction_);
     runMenu->addAction(stopAction_);
+    auto *settingsMenu = menuBar()->addMenu(QStringLiteral("Налаштування"));
+    auto *settingsAction = settingsMenu->addAction(QStringLiteral("Шрифт програми…"));
 
     auto *toolbar = addToolBar(QStringLiteral("Дії"));
     toolbar->addAction(openAction);
@@ -140,6 +144,7 @@ public:
     connect(openAction, &QAction::triggered, this, [this] { openFile(); });
     connect(saveAction, &QAction::triggered, this, [this] { saveFile(false); });
     connect(saveAsAction, &QAction::triggered, this, [this] { saveFile(true); });
+    connect(settingsAction, &QAction::triggered, this, [this] { configureEditor(); });
     connect(runAction_, &QAction::triggered, this, [this] { runProgram(); });
     connect(stopAction_, &QAction::triggered, this, [this] { stop_.store(true); });
     connect(editor_, &QPlainTextEdit::textChanged, this, [this] {
@@ -181,6 +186,20 @@ protected:
   }
 
 private:
+  void configureEditor() {
+    EditorSettingsDialog dialog(editor_->font(), this);
+    if (dialog.exec() != QDialog::Accepted) {
+      return;
+    }
+    const QFont font = dialog.selectedFont();
+    editor_->setFont(font);
+    QSettings settings(QStringLiteral("Nightingale"), QStringLiteral("Nightingale"));
+    if (!saveEditorFont(settings, font)) {
+      QMessageBox::warning(this, QStringLiteral("Налаштування"),
+                           QStringLiteral("Не вдалося зберегти налаштування шрифту."));
+    }
+  }
+
   void updateTitle() {
     QString title = QStringLiteral("Соловей");
     if (!path_.isEmpty()) {

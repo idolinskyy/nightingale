@@ -105,7 +105,7 @@ Dictionary &sharedDictionary() {
 #endif
 
 struct NameResolver::State {
-  std::unordered_map<std::string, std::optional<std::string>> cache;
+  std::unordered_map<std::string, std::vector<std::string>> cache;
 };
 
 NameResolver::NameResolver() : state_(std::make_unique<State>()) {}
@@ -120,12 +120,12 @@ bool NameResolver::hasDictionary() const {
 #endif
 }
 
-std::optional<std::string> NameResolver::stem(std::string_view word) {
+std::vector<std::string> NameResolver::stems(std::string_view word) {
   const std::string folded = lowerUtf8(word);
   if (const auto found = state_->cache.find(folded); found != state_->cache.end()) {
     return found->second;
   }
-  std::optional<std::string> result;
+  std::vector<std::string> result;
 #ifdef NGL_USE_HUNSPELL
   if (!folded.empty() && folded.front() != '$') {
     bool valid = true;
@@ -153,9 +153,8 @@ std::optional<std::string> NameResolver::stem(std::string_view word) {
         }
         std::sort(stems.begin(), stems.end());
         stems.erase(std::unique(stems.begin(), stems.end()), stems.end());
-        if (stems.size() == 1 && !stems.front().empty()) {
-          result = std::move(stems.front());
-        }
+        stems.erase(std::remove(stems.begin(), stems.end(), std::string{}), stems.end());
+        result = std::move(stems);
       } catch (const std::exception &) {
       }
     }

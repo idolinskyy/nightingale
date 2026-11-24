@@ -32,7 +32,10 @@ enum class ExprKind {
   Call,
   NativeCall,
   List,
-  Element
+  Element,
+  Character,
+  Record,
+  Field
 };
 
 struct Expr {
@@ -44,6 +47,7 @@ struct Expr {
   std::string text;
   BinaryOp binary = BinaryOp::Add;
   std::vector<std::unique_ptr<Expr>> kids;
+  std::vector<std::string> fields;
 };
 
 enum class StmtKind {

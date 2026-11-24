@@ -1,8 +1,12 @@
+#include "../apps/gui/src/editor_settings.hpp"
 #include "../apps/gui/src/line_highlighter.hpp"
 
 #include <catch2/catch_test_macros.hpp>
 
+#include <QApplication>
+#include <QFontInfo>
 #include <QGuiApplication>
+#include <QTemporaryDir>
 #include <QTextBlock>
 #include <QTextDocument>
 #include <QTextLayout>
@@ -141,4 +145,134 @@ TEST_CASE("Highlighter distinguishes builtins and contextual list words", "[gui]
     requireUnformattedAt(document, static_cast<int>(text.lastIndexOf(QStringLiteral("списку"))));
     requireUnformattedAt(document, static_cast<int>(text.indexOf(QStringLiteral("номер"))));
   }
+}
+
+TEST_CASE("Highlighter distinguishes Latin letters in identifiers", "[gui]") {
+  qputenv("QT_QPA_PLATFORM", "offscreen");
+  int argc = 1;
+  char applicationName[] = "highlighter-test";
+  char *argv[] = {applicationName, nullptr};
+  QGuiApplication application(argc, argv);
+  QTextDocument document;
+  LineHighlighter highlighter(&document);
+  const QString text = QString::fromUtf8("поле x у точці.\nполе y у точці.\n"
+                                         "нехай ім'яABC це «x y». // x y\n");
+  document.setPlainText(text);
+  highlighter.rehighlight();
+  const QColor latinColor(136, 88, 0);
+  requireColorAt(document, static_cast<int>(text.indexOf(QStringLiteral("x"))), latinColor);
+  requireColorAt(document, static_cast<int>(text.indexOf(QStringLiteral("y"))), latinColor);
+  const int latinStart = static_cast<int>(text.indexOf(QStringLiteral("ABC")));
+  for (int offset = 0; offset < 3; ++offset) {
+    requireColorAt(document, latinStart + offset, latinColor);
+  }
+  requireUnformattedAt(document, static_cast<int>(text.indexOf(QStringLiteral("у точці"))));
+  requireUnformattedAt(document, static_cast<int>(text.lastIndexOf(QStringLiteral("у точці"))));
+  requireUnformattedAt(document, static_cast<int>(text.indexOf(QStringLiteral("ім'яABC"))));
+  requireColorAt(document, static_cast<int>(text.indexOf(QStringLiteral("поле"))),
+                 QColor(29, 78, 216));
+  requireColorAt(document, static_cast<int>(text.indexOf(QStringLiteral("x y»"))),
+                 QColor(4, 120, 87));
+  requireColorAt(document, static_cast<int>(text.lastIndexOf(QStringLiteral("x y"))),
+                 QColor(107, 114, 128));
+}
+
+TEST_CASE("Latin highlighting is readable on a dark editor background", "[gui]") {
+  qputenv("QT_QPA_PLATFORM", "offscreen");
+  int argc = 1;
+  char applicationName[] = "highlighter-test";
+  char *argv[] = {applicationName, nullptr};
+  QGuiApplication application(argc, argv);
+  QTextDocument document;
+  LineHighlighter highlighter(&document, QColor(30, 30, 30));
+  const QString text = QString::fromUtf8("поле x у точці.");
+  document.setPlainText(text);
+  highlighter.rehighlight();
+  requireColorAt(document, static_cast<int>(text.indexOf(QStringLiteral("x"))),
+                 QColor(255, 210, 90));
+  requireUnformattedAt(document, static_cast<int>(text.indexOf(QStringLiteral("у точці"))));
+}
+
+TEST_CASE("Editor font settings persist and validate saved values", "[gui]") {
+  qputenv("QT_QPA_PLATFORM", "offscreen");
+  int argc = 1;
+  char applicationName[] = "settings-test";
+  char *argv[] = {applicationName, nullptr};
+  QApplication application(argc, argv);
+  QTemporaryDir directory;
+  REQUIRE(directory.isValid());
+  const QString path = directory.filePath(QStringLiteral("settings.ini"));
+  const QFont defaultFont = defaultEditorFont();
+  QString selectedFamily = defaultFont.family();
+  for (const QString &family : QFontDatabase::families()) {
+    if (!QFontDatabase::isFixedPitch(family)) {
+      selectedFamily = family;
+      break;
+    }
+  }
+  REQUIRE(defaultFont.pointSize() == 12);
+  REQUIRE(QFontInfo(defaultFont).fixedPitch());
+  {
+    QSettings settings(path, QSettings::IniFormat);
+    const QFont initial = loadEditorFont(settings);
+    REQUIRE(initial.family() == defaultFont.family());
+    REQUIRE(initial.pointSize() == 12);
+    QFont selected(selectedFamily);
+    selected.setPointSize(19);
+    REQUIRE(saveEditorFont(settings, selected));
+  }
+  {
+    QSettings settings(path, QSettings::IniFormat);
+    const QFont restored = loadEditorFont(settings);
+    REQUIRE(restored.family() == selectedFamily);
+    REQUIRE(QFontInfo(restored).family() == QFontInfo(QFont(selectedFamily)).family());
+    REQUIRE(QFontInfo(restored).fixedPitch() == QFontInfo(QFont(selectedFamily)).fixedPitch());
+    REQUIRE(restored.pointSize() == 19);
+    settings.setValue(QStringLiteral("editor/fontFamily"), QString());
+    settings.setValue(QStringLiteral("editor/fontSize"), 500);
+    const QFont invalid = loadEditorFont(settings);
+    REQUIRE(invalid.family() == defaultFont.family());
+    REQUIRE(invalid.pointSize() == 12);
+  }
+}
+
+TEST_CASE("Editor font dialog previews selection and supports save or cancel", "[gui]") {
+  qputenv("QT_QPA_PLATFORM", "offscreen");
+  int argc = 1;
+  char applicationName[] = "settings-test";
+  char *argv[] = {applicationName, nullptr};
+  QApplication application(argc, argv);
+  const QFont initial = defaultEditorFont();
+  EditorSettingsDialog dialog(initial);
+  auto *family = dialog.findChild<QFontComboBox *>(QStringLiteral("fontFamily"));
+  auto *size = dialog.findChild<QSpinBox *>(QStringLiteral("fontSize"));
+  auto *preview = dialog.findChild<QLabel *>(QStringLiteral("fontPreview"));
+  auto *buttons = dialog.findChild<QDialogButtonBox *>();
+  REQUIRE(family != nullptr);
+  REQUIRE(size != nullptr);
+  REQUIRE(preview != nullptr);
+  REQUIRE(buttons != nullptr);
+  REQUIRE(size->value() == 12);
+  REQUIRE(QFontInfo(dialog.selectedFont()).fixedPitch());
+  REQUIRE(family->count() > 0);
+  family->setCurrentIndex(0);
+  const QString chosenFamily = family->currentFont().family();
+  REQUIRE_FALSE(chosenFamily.isEmpty());
+  size->setValue(18);
+  REQUIRE(dialog.selectedFont().family() == chosenFamily);
+  REQUIRE(dialog.selectedFont().pointSize() == 18);
+  REQUIRE(preview->font().family() == chosenFamily);
+  REQUIRE(preview->font().pointSize() == 18);
+  buttons->button(QDialogButtonBox::Save)->click();
+  REQUIRE(dialog.result() == QDialog::Accepted);
+
+  EditorSettingsDialog cancelled(initial);
+  auto *cancelSize = cancelled.findChild<QSpinBox *>(QStringLiteral("fontSize"));
+  auto *cancelButtons = cancelled.findChild<QDialogButtonBox *>();
+  REQUIRE(cancelSize != nullptr);
+  REQUIRE(cancelButtons != nullptr);
+  cancelSize->setValue(24);
+  cancelButtons->button(QDialogButtonBox::Cancel)->click();
+  REQUIRE(cancelled.result() == QDialog::Rejected);
+  REQUIRE(initial.pointSize() == 12);
 }

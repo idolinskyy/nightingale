@@ -32,13 +32,17 @@ struct Binding {
 class Compiler {
 public:
   Compiler(const std::vector<CompiledFunction> *previousFunctions,
-           const std::vector<std::string> *previousGlobals, bool echo)
+           const std::vector<std::string> *previousGlobals,
+           const std::vector<std::string> *previousFieldSymbols, bool echo)
       : echo_(echo) {
     if (previousFunctions != nullptr) {
       program_.functions = *previousFunctions;
     }
     if (previousGlobals != nullptr) {
       program_.globalNames = *previousGlobals;
+    }
+    if (previousFieldSymbols != nullptr) {
+      program_.fieldSymbols = *previousFieldSymbols;
     }
     chunk_ = &program_.main;
   }
@@ -339,18 +343,28 @@ private:
   }
 
   [[nodiscard]] Binding lookupDictionary(const std::string &name) {
-    const auto stem = names_.stem(name);
-    if (!stem) {
+    const auto stems = names_.stems(name);
+    if (stems.empty()) {
       return Binding{};
     }
     const auto matchesStem = [&](const std::string &candidate) {
-      return names_.stem(candidate) == stem;
+      const auto candidateStems = names_.stems(candidate);
+      int common = 0;
+      for (const std::string &stem : stems) {
+        for (const std::string &candidateStem : candidateStems) {
+          if (stem == candidateStem) {
+            ++common;
+          }
+        }
+      }
+      return common;
     };
     Binding result;
     if (inFunction_) {
       for (const Local &local : locals_) {
-        if (matchesStem(local.name)) {
-          if (result.kind != BindingKind::Missing) {
+        const int matches = matchesStem(local.name);
+        if (matches != 0) {
+          if (matches > 1 || result.kind != BindingKind::Missing) {
             return Binding{BindingKind::Ambiguous, 0, 0, name};
           }
           result = Binding{BindingKind::Local, local.slot, 0, local.name};
@@ -362,8 +376,9 @@ private:
     }
     for (std::size_t index = 0; index < program_.globalNames.size(); ++index) {
       const std::string &global = program_.globalNames[index];
-      if (!global.empty() && global.front() != '$' && matchesStem(global)) {
-        if (result.kind != BindingKind::Missing) {
+      const int matches = !global.empty() && global.front() != '$' ? matchesStem(global) : 0;
+      if (matches != 0) {
+        if (matches > 1 || result.kind != BindingKind::Missing) {
           return Binding{BindingKind::Ambiguous, 0, 0, name};
         }
         result = Binding{BindingKind::Global, static_cast<std::uint32_t>(index), 0, global};
@@ -374,8 +389,9 @@ private:
     }
     for (std::size_t index = 0; index < program_.functions.size(); ++index) {
       const CompiledFunction &function = program_.functions[index];
-      if (matchesStem(function.name)) {
-        if (result.kind != BindingKind::Missing) {
+      const int matches = matchesStem(function.name);
+      if (matches != 0) {
+        if (matches > 1 || result.kind != BindingKind::Missing) {
           return Binding{BindingKind::Ambiguous, 0, 0, name};
         }
         result = Binding{BindingKind::Function, static_cast<std::uint32_t>(index), function.arity,
@@ -406,6 +422,27 @@ private:
   }
 
   void emitEmpty(int line, int column) { emitConst(Constant{}, line, column); }
+
+  std::uint32_t internFieldSymbol(const std::string &symbol) {
+    for (std::size_t index = 0; index < program_.fieldSymbols.size(); ++index) {
+      if (program_.fieldSymbols[index] == symbol) {
+        return static_cast<std::uint32_t>(index);
+      }
+    }
+    program_.fieldSymbols.push_back(symbol);
+    return static_cast<std::uint32_t>(program_.fieldSymbols.size() - 1);
+  }
+
+  FieldName fieldName(const std::string &name) {
+    FieldName result;
+    result.spelling = name;
+    result.exact = internFieldSymbol(lowerUtf8(name));
+    result.key = internFieldSymbol(nounKey(name));
+    for (const std::string &stem : names_.stems(name)) {
+      result.stems.push_back(internFieldSymbol(stem));
+    }
+    return result;
+  }
 
   void emitStore(const std::uint32_t slot, int line, int column) {
     emit(inFunction_ ? Op::StoreLocal : Op::StoreGlobal, slot, 0, line, column);
@@ -615,6 +652,8 @@ private:
     chunk_->code.clear();
     chunk_->constants.clear();
     chunk_->localNames.clear();
+    chunk_->recordFields.clear();
+    chunk_->fieldReferences.clear();
     for (const std::string &param : statement.params) {
       declareName(param, statement.line, statement.column);
     }
@@ -695,6 +734,43 @@ private:
       }
       emit(Op::ListElement, 0, 0, expr->line, expr->column);
       break;
+    case ExprKind::Character:
+      for (const auto &kid : expr->kids) {
+        compileExpr(kid.get());
+      }
+      emit(Op::TextCharacter, 0, 0, expr->line, expr->column);
+      break;
+    case ExprKind::Record: {
+      if (expr->flag && lookup(expr->text).kind != BindingKind::Missing) {
+        compileName(*expr);
+        break;
+      }
+      for (std::size_t index = 0; index < expr->fields.size(); ++index) {
+        for (std::size_t previous = 0; previous < index; ++previous) {
+          if (nounKey(expr->fields[index]) == nounKey(expr->fields[previous])) {
+            fail(expr->line, expr->column, "Поле «" + expr->fields[index] + "» повторюється.");
+          }
+        }
+      }
+      for (const auto &kid : expr->kids) {
+        compileExpr(kid.get());
+      }
+      const auto layout = static_cast<std::uint32_t>(chunk_->recordFields.size());
+      std::vector<FieldName> fields;
+      for (const std::string &name : expr->fields) {
+        fields.push_back(fieldName(name));
+      }
+      chunk_->recordFields.push_back(std::move(fields));
+      emit(Op::MakeRecord, layout, 0, expr->line, expr->column);
+      break;
+    }
+    case ExprKind::Field: {
+      compileExpr(expr->kids.empty() ? nullptr : expr->kids.front().get());
+      const auto reference = static_cast<std::uint32_t>(chunk_->fieldReferences.size());
+      chunk_->fieldReferences.push_back(fieldName(expr->text));
+      emit(Op::RecordField, reference, 0, expr->line, expr->column);
+      break;
+    }
     }
   }
 
@@ -858,7 +934,8 @@ private:
 
 CompileResult compileSource(std::string_view source,
                             const std::vector<CompiledFunction> *previousFunctions,
-                            const std::vector<std::string> *previousGlobals, bool echo,
+                            const std::vector<std::string> *previousGlobals,
+                            const std::vector<std::string> *previousFieldSymbols, bool echo,
                             bool allowIncomplete) {
   const ParseResult parsed = parse(source, allowIncomplete);
   if (parsed.incomplete) {
@@ -872,7 +949,7 @@ CompileResult compileSource(std::string_view source,
     result.diagnostics = parsed.diagnostics;
     return result;
   }
-  Compiler compiler(previousFunctions, previousGlobals, echo);
+  Compiler compiler(previousFunctions, previousGlobals, previousFieldSymbols, echo);
   return compiler.compile(parsed.program);
 }
 

@@ -21,6 +21,7 @@ struct CompileResult {
 [[nodiscard]] CompileResult compileSource(std::string_view source,
                                           const std::vector<CompiledFunction> *previousFunctions,
                                           const std::vector<std::string> *previousGlobals,
+                                          const std::vector<std::string> *previousFieldSymbols,
                                           bool echo, bool allowIncomplete);
 
 [[nodiscard]] std::string disassemble(const CompiledProgram &program);

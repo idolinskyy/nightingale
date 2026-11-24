@@ -11,6 +11,8 @@ enum class TokenKind {
   String,
   Period,
   Comma,
+  LeftParen,
+  RightParen,
   Let,
   Is,
   If,

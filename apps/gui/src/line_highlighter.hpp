@@ -9,13 +9,15 @@
 
 class LineHighlighter : public QSyntaxHighlighter {
 public:
-  explicit LineHighlighter(QTextDocument *document) : QSyntaxHighlighter(document) {
+  explicit LineHighlighter(QTextDocument *document, const QColor &background = QColor(Qt::white))
+      : QSyntaxHighlighter(document) {
     keyword_.setForeground(QColor(29, 78, 216));
     keyword_.setFontWeight(QFont::Bold);
     string_.setForeground(QColor(4, 120, 87));
     comment_.setForeground(QColor(107, 114, 128));
     comment_.setFontItalic(true);
     number_.setForeground(QColor(194, 65, 12));
+    latin_.setForeground(background.lightness() < 128 ? QColor(255, 210, 90) : QColor(136, 88, 0));
   }
 
 protected:
@@ -103,6 +105,14 @@ protected:
           (context == ListContext::AppendSeparator || context == ListContext::RemoveSeparator);
         if (listWord || ngl::core::isHighlightWord(word.toStdString())) {
           setFormat(start, index - start, keyword_);
+        } else {
+          for (int position = start; position < index; ++position) {
+            const QChar letter = text.at(position);
+            if ((letter >= QLatin1Char('a') && letter <= QLatin1Char('z')) ||
+                (letter >= QLatin1Char('A') && letter <= QLatin1Char('Z'))) {
+              setFormat(position, 1, latin_);
+            }
+          }
         }
         if (listWord) {
           context = ListContext::Other;
@@ -148,4 +158,5 @@ private:
   QTextCharFormat string_;
   QTextCharFormat comment_;
   QTextCharFormat number_;
+  QTextCharFormat latin_;
 };

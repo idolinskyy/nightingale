@@ -53,6 +53,12 @@ namespace {
     return "MAKE_LIST";
   case Op::ListElement:
     return "LIST_ELEMENT";
+  case Op::TextCharacter:
+    return "TEXT_CHARACTER";
+  case Op::MakeRecord:
+    return "MAKE_RECORD";
+  case Op::RecordField:
+    return "RECORD_FIELD";
   case Op::ListAppend:
     return "LIST_APPEND";
   case Op::ListRemove:
@@ -102,6 +108,13 @@ namespace {
   case Op::Jump:
   case Op::JumpIfFalse:
   case Op::MakeList:
+    return std::to_string(instruction.a);
+  case Op::MakeRecord:
+    return std::to_string(instruction.a);
+  case Op::RecordField:
+    if (instruction.a < chunk.fieldReferences.size()) {
+      return std::format("{}  {}", instruction.a, chunk.fieldReferences[instruction.a].spelling);
+    }
     return std::to_string(instruction.a);
   case Op::Call:
     if (instruction.a < program.functions.size()) {

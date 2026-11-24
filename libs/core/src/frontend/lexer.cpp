@@ -300,6 +300,10 @@ std::string tokenName(TokenKind kind) {
     return "«.»";
   case TokenKind::Comma:
     return "«,»";
+  case TokenKind::LeftParen:
+    return "«(»";
+  case TokenKind::RightParen:
+    return "«)»";
   case TokenKind::Let:
     return "«нехай»";
   case TokenKind::Is:
@@ -415,6 +419,12 @@ LexResult lex(std::string_view source) {
       result.tokens.push_back(make(TokenKind::Comma, ",", line, column));
       continue;
     }
+    if (current == U'(' || current == U')') {
+      advance(cursor);
+      result.tokens.push_back(make(current == U'(' ? TokenKind::LeftParen : TokenKind::RightParen,
+                                   current == U'(' ? "(" : ")", line, column));
+      continue;
+    }
     if (isLetter(current) || isApostrophe(current)) {
       scanIdentifier(cursor, result.tokens);
       continue;
@@ -433,13 +443,14 @@ bool isHighlightWord(std::string_view word) {
   static const std::unordered_map<std::string, int> words = [] {
     std::unordered_map<std::string, int> map;
     const char *entries[] = {
-      "нехай",     "це",        "якщо",     "тоді",    "інакше",   "кінець",    "поки",
-      "для",       "кожного",   "від",      "до",      "дія",      "з",         "та",
-      "дає",       "повернути", "написати", "список",  "так",      "ні",        "і",
-      "або",       "не",        "додати",   "відняти", "дорівнює", "помножити", "поділити",
-      "на",        "більша",    "більший",  "більше",  "менша",    "менший",    "менше",
-      "за",        "ніж",       "зупинити", "далі",    "порожнє",  "елемент",   "прибрати",
-      "кількість", "текст",     "число",    "довжина", "прочитати"};
+      "нехай",     "це",        "якщо",     "тоді",    "інакше",    "кінець",    "поки",
+      "для",       "кожного",   "від",      "до",      "дія",       "з",         "та",
+      "дає",       "повернути", "написати", "список",  "так",       "ні",        "і",
+      "або",       "не",        "додати",   "відняти", "дорівнює",  "помножити", "поділити",
+      "на",        "більша",    "більший",  "більше",  "менша",     "менший",    "менше",
+      "за",        "ніж",       "зупинити", "далі",    "порожнє",   "елемент",   "прибрати",
+      "кількість", "текст",     "число",    "довжина", "прочитати", "запис",     "поле",
+      "поля",      "літера"};
     for (const char *entry : entries) {
       map.emplace(lowerUtf8(entry), 1);
     }

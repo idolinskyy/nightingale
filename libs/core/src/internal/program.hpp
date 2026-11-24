@@ -3,8 +3,10 @@
 #include <cmath>
 #include <cstdint>
 #include <format>
+#include <limits>
 #include <memory>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 namespace ngl::core {
@@ -33,6 +35,9 @@ enum class Op : std::uint8_t {
   PrintNl,
   MakeList,
   ListElement,
+  TextCharacter,
+  MakeRecord,
+  RecordField,
   ListAppend,
   ListRemove,
   Pop,
@@ -58,10 +63,21 @@ struct Constant {
   std::string text;
 };
 
+inline constexpr std::uint32_t noFieldId = std::numeric_limits<std::uint32_t>::max();
+
+struct FieldName {
+  std::string spelling;
+  std::uint32_t exact = noFieldId;
+  std::uint32_t key = noFieldId;
+  std::vector<std::uint32_t> stems;
+};
+
 struct Chunk {
   std::vector<Instruction> code;
   std::vector<Constant> constants;
   std::vector<std::string> localNames;
+  std::vector<std::vector<FieldName>> recordFields;
+  std::vector<FieldName> fieldReferences;
 };
 
 struct CompiledFunction {
@@ -76,9 +92,12 @@ struct CompiledProgram {
   Chunk main;
   std::vector<CompiledFunction> functions;
   std::vector<std::string> globalNames;
+  std::vector<std::string> fieldSymbols;
 };
 
-enum class ValueKind { Empty, Bool, Number, String, List };
+enum class ValueKind { Empty, Bool, Number, String, List, Record };
+
+struct Record;
 
 struct Value {
   ValueKind kind = ValueKind::Empty;
@@ -86,6 +105,15 @@ struct Value {
   double number = 0;
   std::string text;
   std::shared_ptr<std::vector<Value>> list;
+  std::shared_ptr<Record> record;
+};
+
+struct Record {
+  std::vector<FieldName> names;
+  std::vector<Value> values;
+  std::unordered_map<std::uint32_t, std::size_t> exact;
+  std::unordered_map<std::uint32_t, std::size_t> keys;
+  std::unordered_map<std::uint32_t, std::size_t> stems;
 };
 
 [[nodiscard]] inline std::string showNumber(double number) {
@@ -107,6 +135,8 @@ struct Value {
     return "текст";
   case ValueKind::List:
     return "список";
+  case ValueKind::Record:
+    return "запис";
   }
   return "значення";
 }

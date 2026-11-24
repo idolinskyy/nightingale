@@ -97,6 +97,204 @@ TEST_CASE("List elements use one-based checked indices", "[vm]") {
   }
 }
 
+TEST_CASE("Text characters use checked one-based Unicode indices", "[vm]") {
+  std::string output;
+  auto result = run("нехай ім'я це «Їжак🙂».\n"
+                    "написати літера 1 у імені, літера 5 в імені.\n",
+                    output);
+  REQUIRE(result.status == ngl::core::RunStatus::Ok);
+  REQUIRE(output == "Ї🙂\n");
+  for (const auto *source :
+       {"написати літера 0 у «так».", "написати літера 4 у «так».", "написати літера 1.5 у «так».",
+        "написати літера порожнє у «так».", "написати літера 1 у 42."}) {
+    result = run(source, output);
+    REQUIRE(result.status == ngl::core::RunStatus::Error);
+    REQUIRE(result.diagnostics.front().line == 1);
+  }
+}
+
+TEST_CASE("Grouping supports nested lists and arithmetic", "[vm]") {
+  std::string output;
+  auto result = run("нехай дані це список з (список з 1 та 2) та 3.\n"
+                    "написати дані.\n"
+                    "написати (2 додати 3) помножити на 4.\n",
+                    output);
+  REQUIRE(result.status == ngl::core::RunStatus::Ok);
+  REQUIRE(output == "[[1, 2], 3]\n20\n");
+  result = run("написати (1 додати 2.\n", output);
+  REQUIRE(result.status == ngl::core::RunStatus::Error);
+  REQUIRE(result.diagnostics.front().line == 1);
+}
+
+TEST_CASE("Records print fields, contain nested values and have a length", "[vm]") {
+  std::string output;
+  auto result = run("нехай точка це запис з x 1 та y 2.\n"
+                    "нехай опис це запис з назва «Соловей» та дані (список з 3 та 4).\n"
+                    "написати точка.\nнаписати опис.\nнаписати довжина точка.\n",
+                    output);
+  REQUIRE(result.status == ngl::core::RunStatus::Ok);
+  REQUIRE(output == "запис з x 1 та y 2\nзапис з назва «Соловей» та дані [3, 4]\n2\n");
+  result = run("нехай x це запис з назва 1 та назви 2.\n", output);
+  REQUIRE(result.status == ngl::core::RunStatus::Error);
+  REQUIRE(result.diagnostics.front().message.find("повторюється") != std::string::npos);
+  result = run("нехай кошик це список.\n"
+               "нехай вузол це запис з дані кошик.\n"
+               "додати вузол до списку кошик.\n",
+               output);
+  REQUIRE(result.status == ngl::core::RunStatus::Error);
+}
+
+TEST_CASE("Record fields resolve exact and inflected names", "[vm]") {
+  std::string output;
+  auto result = run("нехай точка це запис з x 1 та шириною 7.\n"
+                    "написати поле x у точка, поля x у точка, поле ширину у точка.\n",
+                    output);
+  REQUIRE(result.status == ngl::core::RunStatus::Ok);
+  REQUIRE(output == "117\n");
+  result = run("нехай точка це запис з x 1.\nнаписати поле y у точка.\n", output);
+  REQUIRE(result.status == ngl::core::RunStatus::Error);
+  REQUIRE(result.diagnostics.front().line == 2);
+  REQUIRE(result.diagnostics.front().message.find("y") != std::string::npos);
+  result = run("написати поле x у 1.\n", output);
+  REQUIRE(result.status == ngl::core::RunStatus::Error);
+}
+
+TEST_CASE("Records support nesting, equality and distinct value types", "[vm]") {
+  std::string output;
+  auto result = run("нехай внутрішній це запис з x 1 та y 2.\n"
+                    "нехай зовнішній це запис з дані внутрішній та перелік (список з 3 та 4).\n"
+                    "написати поле x у (поле дані у зовнішній).\n"
+                    "написати елемент 2 у (поле перелік у зовнішній).\n"
+                    "написати внутрішній дорівнює (запис з y 2 та x 1).\n"
+                    "написати 1 дорівнює «1».\n",
+                    output);
+  REQUIRE(result.status == ngl::core::RunStatus::Ok);
+  REQUIRE(output == "1\n4\nтак\nні\n");
+  result = run("нехай дані це запис з шириною 3 та x 1.\n"
+               "написати дані дорівнює (запис з x 1 та ширину 3).\n"
+               "написати дані дорівнює (запис з x 2 та ширину 3).\n",
+               output);
+  REQUIRE(result.status == ngl::core::RunStatus::Ok);
+  REQUIRE(output == "так\nні\n");
+}
+
+TEST_CASE("Empty records and record names coexist", "[vm]") {
+  std::string output;
+  auto result = run("нехай дані це запис.\nнаписати дані.\nнаписати довжина дані.\n", output);
+  REQUIRE(result.status == ngl::core::RunStatus::Ok);
+  REQUIRE(output == "запис\n0\n");
+  result = run("нехай запис це 8.\nнаписати запис.\n", output);
+  REQUIRE(result.status == ngl::core::RunStatus::Ok);
+  REQUIRE(output == "8\n");
+  result = run("нехай запис це 8.\nнехай дані це порожній запис.\n"
+               "написати запис, дані.\n",
+               output);
+  REQUIRE(result.status == ngl::core::RunStatus::Ok);
+  REQUIRE(output == "8запис\n");
+  result = run("дія запис дає повернути 6. кінець.\nнаписати запис.\n", output);
+  REQUIRE(result.status == ngl::core::RunStatus::Ok);
+  REQUIRE(output == "6\n");
+}
+
+TEST_CASE("Grouped record field names do not conflict with builtins", "[vm]") {
+  std::string output;
+  const auto result = run("нехай дані це запис з (довжина) 7 та (число) 3.\n"
+                          "написати поле довжина у дані, поле число у дані.\n",
+                          output);
+  REQUIRE(result.status == ngl::core::RunStatus::Ok);
+  REQUIRE(output == "73\n");
+}
+
+TEST_CASE("Existing action named record can accept compound expressions", "[vm]") {
+  std::string output;
+  const auto result = run("дія запис з вхід дає повернути вхід. кінець.\n"
+                          "нехай дані це запис з x 4.\n"
+                          "написати запис з довжини «абв».\n"
+                          "написати запис з літера 1 у «абв».\n"
+                          "написати запис з поле x у дані.\n",
+                          output);
+  REQUIRE(result.status == ngl::core::RunStatus::Ok);
+  REQUIRE(output == "3\nа\n4\n");
+}
+
+TEST_CASE("Records render nested records and escaped strings readably", "[vm]") {
+  std::string output;
+  const auto result =
+    run("нехай дані це запис з полець (запис з x 1) та тексток \"а»\\n\\\"\\\\\".\n"
+        "написати дані.\n",
+        output);
+  REQUIRE(result.status == ngl::core::RunStatus::Ok);
+  REQUIRE(output == "запис з полець (запис з x 1) та тексток \"а»\\n\\\"\\\\\"\n");
+}
+
+TEST_CASE("Record fields remain stable across REPL evaluations", "[vm]") {
+  ngl::core::Engine engine;
+  ngl::core::Session session;
+  std::ostringstream output;
+  REQUIRE(engine.evaluate("нехай точка це запис з x 1 та y 2.", session, output).status ==
+          ngl::core::RunStatus::Ok);
+  REQUIRE(engine.evaluate("поле y у точка.", session, output).status == ngl::core::RunStatus::Ok);
+  REQUIRE(engine.evaluate("нехай інша це запис з z 5.", session, output).status ==
+          ngl::core::RunStatus::Ok);
+  REQUIRE(engine.evaluate("поле x у точка.", session, output).status == ngl::core::RunStatus::Ok);
+  REQUIRE(engine.evaluate("дія координата з предмет дає", session, output).status ==
+          ngl::core::RunStatus::Incomplete);
+  REQUIRE(engine.evaluate("повернути поле x у предмет.", session, output).status ==
+          ngl::core::RunStatus::Incomplete);
+  REQUIRE(engine.evaluate("кінець.", session, output).status == ngl::core::RunStatus::Ok);
+  REQUIRE(engine.evaluate("координата з точка.", session, output).status ==
+          ngl::core::RunStatus::Ok);
+  REQUIRE(output.str() == "2\n1\n1\n");
+}
+
+TEST_CASE("Disassembler shows record field and text character instructions", "[vm]") {
+  std::ostringstream stream;
+  ngl::core::Engine engine;
+  const auto result = engine.disassemble("нехай дані це запис з назва «так».\n"
+                                         "написати поле назва у дані.\n"
+                                         "написати літера 1 у «так».\n",
+                                         stream);
+  REQUIRE(result.status == ngl::core::RunStatus::Ok);
+  REQUIRE(stream.str().find("MAKE_RECORD") != std::string::npos);
+  REQUIRE(stream.str().find("RECORD_FIELD") != std::string::npos);
+  REQUIRE(stream.str().find("назва") != std::string::npos);
+  REQUIRE(stream.str().find("TEXT_CHARACTER") != std::string::npos);
+}
+
+TEST_CASE("Record fields can use dictionary stems without guessing ambiguous names", "[vm]") {
+  ngl::core::NameResolver resolver;
+  if (!resolver.hasDictionary()) {
+    std::string output;
+    const auto result =
+      run("нехай дані це запис з вікно 7.\nнаписати поле вікон у дані.\n", output);
+    REQUIRE(result.status == ngl::core::RunStatus::Error);
+    return;
+  }
+  std::string output;
+  auto result = run("нехай дані це запис з вікно 7.\nнаписати поле вікон у дані.\n", output);
+  REQUIRE(result.status == ngl::core::RunStatus::Ok);
+  REQUIRE(output == "7\n");
+  result = run("нехай дані це запис з нога 1 та ніг 2.\nнаписати поле нозі у дані.\n", output);
+  REQUIRE(result.status == ngl::core::RunStatus::Error);
+  REQUIRE(result.diagnostics.front().line == 2);
+  REQUIRE(result.diagnostics.front().message.find("Неоднозначне") != std::string::npos);
+  REQUIRE(result.diagnostics.front().message.find("нозі") != std::string::npos);
+  result = run("нехай дані це запис з точка 7.\nнаписати поле точці у дані.\n", output);
+  REQUIRE(result.status == ngl::core::RunStatus::Ok);
+  REQUIRE(output == "7\n");
+  result = run("нехай дані це запис з точка 7.\nнаписати поле точок у дані.\n", output);
+  REQUIRE(result.status == ngl::core::RunStatus::Error);
+  REQUIRE(result.diagnostics.front().message.find("Неоднозначне") != std::string::npos);
+  REQUIRE(result.diagnostics.front().message.find("точок") != std::string::npos);
+  REQUIRE(result.diagnostics.front().line == 2);
+  result = run("нехай дані це запис з точка 7.\n"
+               "написати дані дорівнює (запис з точці 7).\n"
+               "написати дані дорівнює (запис з точок 7).\n",
+               output);
+  REQUIRE(result.status == ngl::core::RunStatus::Ok);
+  REQUIRE(output == "так\nні\n");
+}
+
 TEST_CASE("Element remains usable as a variable name", "[vm]") {
   std::string output;
   const auto result = run("нехай елемент це 4.\n"
@@ -283,17 +481,22 @@ TEST_CASE("Default example runs with and without input", "[vm]") {
   std::ifstream file(NIGHTINGALE_EXAMPLE_PATH, std::ios::binary);
   REQUIRE(file.is_open());
   std::string source{std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>()};
-  const std::string expected = "Ціни: [12, 5, 10]; кількість: 3.\n"
-                               "Перша ціна: 12.\n"
-                               "Сума вибраних цін: 22.\n"
-                               "Коло: 1.\nКоло: 2.\n"
-                               "Вартість: 24; решта: 6; половина: 12.\n"
-                               "Покупку оплачено.\nЯрмарок відкрито.\n"
-                               "Межі: так, так, так, так.\n"
-                               "Порівняння: так, так, так.\n"
-                               "Число: 42.5; текст: 24.\n"
-                               "Примітка: порожнє; кошик: [].\n"
-                               "До зустрічі!\nШлях: C:\\ярмарок; напис: \"Соловей\".\n";
+  const std::string expected =
+    "Ціни: [12, 5, 10]; кількість: 3.\n"
+    "Перша ціна: 12.\n"
+    "Сума вибраних цін: 22.\n"
+    "Коло: 1.\nКоло: 2.\n"
+    "Вартість: 24; решта: 6; половина: 12.\n"
+    "16\n"
+    "Покупка: запис з назва «Яблука», ціна 12 та товари [яблука, груші].\n"
+    "Назва: Яблука; полів: 3.\n"
+    "Перша літера: Я.\n"
+    "Покупку оплачено.\nЯрмарок відкрито.\n"
+    "Межі: так, так, так, так.\n"
+    "Порівняння: так, так, так.\n"
+    "Число: 42.5; текст: 24.\n"
+    "Примітка: порожнє; кошик: [].\n"
+    "До зустрічі!\nШлях: C:\\ярмарок; напис: \"Соловей\".\n";
   std::string output;
   auto result = run(source, output);
   REQUIRE(result.status == ngl::core::RunStatus::Ok);
@@ -321,18 +524,19 @@ TEST_CASE("Case forms of a name share one value", "[vm]") {
   REQUIRE(output == "4\n");
 }
 
-TEST_CASE("Name resolver uses only unambiguous Ukrainian dictionary stems", "[vm]") {
+TEST_CASE("Name resolver caches Ukrainian dictionary stems only for names", "[vm]") {
   ngl::core::NameResolver resolver;
-  REQUIRE_FALSE(resolver.stem("window").has_value());
-  REQUIRE_FALSE(resolver.stem("$межа").has_value());
-  REQUIRE_FALSE(resolver.stem("якщо").has_value());
-  REQUIRE_FALSE(resolver.stem("словоxyz").has_value());
-  REQUIRE_FALSE(resolver.stem("вигадокрайфлекс").has_value());
+  REQUIRE(resolver.stems("window").empty());
+  REQUIRE(resolver.stems("$межа").empty());
+  REQUIRE(resolver.stems("якщо").empty());
+  REQUIRE(resolver.stems("словоxyz").empty());
+  REQUIRE(resolver.stems("вигадокрайфлекс").empty());
   if (resolver.hasDictionary()) {
-    REQUIRE(resolver.stem("вікно") == std::optional<std::string>{"вікно"});
-    REQUIRE(resolver.stem("ВІКОН") == std::optional<std::string>{"вікно"});
+    REQUIRE(resolver.stems("вікно") == std::vector<std::string>{"вікно"});
+    REQUIRE(resolver.stems("ВІКОН") == std::vector<std::string>{"вікно"});
+    REQUIRE(resolver.stems("точка") == resolver.stems("ТОЧКА"));
   } else {
-    REQUIRE_FALSE(resolver.stem("вікно").has_value());
+    REQUIRE(resolver.stems("вікно").empty());
   }
 }
 
@@ -372,6 +576,45 @@ TEST_CASE("Dictionary resolves declared names without changing unknown-name diag
   REQUIRE(output == "1\n");
 }
 
+TEST_CASE("Dictionary resolves a single shared stem across multiple analyses", "[vm]") {
+  ngl::core::NameResolver resolver;
+  std::string output;
+  const auto result = run("нехай точка це запис з x 1 та y 2.\n"
+                          "написати поле x у точці.\n",
+                          output);
+  if (resolver.hasDictionary()) {
+    REQUIRE(result.status == ngl::core::RunStatus::Ok);
+    REQUIRE(output == "1\n");
+    const auto ambiguous = run("нехай точка це 7.\nнаписати точок.\n", output);
+    REQUIRE(ambiguous.status == ngl::core::RunStatus::Error);
+    REQUIRE(ambiguous.diagnostics.front().message.find("Неоднозначне") != std::string::npos);
+    const auto multipleNames =
+      run("нехай точка це 7.\nнехай точок це 8.\nнаписати точці.\n", output);
+    REQUIRE(multipleNames.status == ngl::core::RunStatus::Error);
+    REQUIRE(multipleNames.diagnostics.front().message.find("Неоднозначне") != std::string::npos);
+  } else {
+    REQUIRE(result.status == ngl::core::RunStatus::Error);
+    REQUIRE(result.diagnostics.front().message.find("точці") != std::string::npos);
+  }
+}
+
+TEST_CASE("Record field stems remain stable in a REPL session", "[vm]") {
+  ngl::core::NameResolver resolver;
+  ngl::core::Engine engine;
+  ngl::core::Session session;
+  std::ostringstream output;
+  REQUIRE(engine.evaluate("нехай дані це запис з точка 7.", session, output).status ==
+          ngl::core::RunStatus::Ok);
+  const auto result = engine.evaluate("поле точці у дані.", session, output);
+  if (resolver.hasDictionary()) {
+    REQUIRE(result.status == ngl::core::RunStatus::Ok);
+    REQUIRE(output.str() == "7\n");
+  } else {
+    REQUIRE(result.status == ngl::core::RunStatus::Error);
+    REQUIRE(result.diagnostics.front().message.find("точці") != std::string::npos);
+  }
+}
+
 TEST_CASE("Existing declarations and suffix lookup stay compatible", "[vm]") {
   std::string output;
   auto result = run("нехай вікно це 7.\nнехай вікон це 9.\n"
@@ -404,7 +647,7 @@ TEST_CASE("Existing declarations and suffix lookup stay compatible", "[vm]") {
 TEST_CASE("Dictionary name lookup is safe across concurrent runs", "[vm]") {
   ngl::core::NameResolver resolver;
   if (!resolver.hasDictionary()) {
-    REQUIRE_FALSE(resolver.stem("вікон").has_value());
+    REQUIRE(resolver.stems("вікон").empty());
     return;
   }
   constexpr std::size_t count = 4;

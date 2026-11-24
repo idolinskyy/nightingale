@@ -46,7 +46,7 @@ The same program is in [examples/привітання.слв](examples/прив�
 name. The engine recognizes a short list of endings and can additionally use
 a Ukrainian Hunspell dictionary.
 The more complete [examples/можливості.слв](examples/можливості.слв) also
-demonstrates lists, loops, logic, and conversions.
+demonstrates lists, records, loops, logic, and conversions.
 
 ## Pipeline
 
@@ -60,7 +60,7 @@ Bytecode is not written to a file while the instruction set is still moving.
 `--розібрати` prints it. Each instruction keeps the source line. The machine
 checks a stop flag between instructions, which is how the editor halts a run.
 
-Values are dynamic: number, text, bool (`так` / `ні`), list, and empty.
+Values are dynamic: number, text, bool (`так` / `ні`), list, record, and empty.
 Unknown names and the wrong number of arguments are rejected before execution.
 
 ## Name Forms
@@ -75,9 +75,10 @@ Only if that lookup fails, and a Ukrainian Hunspell dictionary is available,
 the engine compares stems of the reference and already declared names. It
 consults the dictionary only for names containing Ukrainian letters and no
 Latin letters, excluding keywords and internal names such as `$межа`. It uses
-`stem`, never spelling suggestions. Both forms must have exactly one identical
-stem. Multiple matching names in one group produce `Неоднозначне ім'я`; missing
-or ambiguous stems are not guessed. If no declared name matches, the name
+`stem`, never spelling suggestions. Each form may have multiple stems, but a
+reference and a declared name must have exactly one stem in common. Multiple
+common stems, or multiple matching names in one group, produce
+`Неоднозначне ім'я` rather than a guess. If no declared name matches, the name
 remains unknown. At the dictionary stage local names take precedence over
 globals, and globals over actions.
 
@@ -85,6 +86,10 @@ For example, with the dictionary, `нехай вікно це 7.` allows the val
 read as `вікон` when the older lookup does not find that form. Without the
 dictionary, that reference may be unknown. A name already resolved by the
 previous lookup is not reinterpreted, even when another name has the same stem.
+For example, if the dictionary gives `точка` and `точок` as stems of `точка`,
+and only `точка` for `точці`, the reference `точці` matches the declared name
+`точка`: there is one common stem. Without the dictionary, the older ending
+rules may not recognize that form.
 
 Declarations and updates via `нехай`, loop counters, parameters, and action
 declarations still use only the previous name rules. For example,
@@ -115,6 +120,8 @@ period. A block ends with `кінець`.
 - call: `площа з 4 та 5`; `довжина тексту`; `прочитати`
 - list: `список з 1, 2 та 3`
 - list element: `елемент 1 у числах` (indices start at one)
+- record: `запис з x 1 та y 2`; field: `поле x у координатах`
+- text character: `літера 1 у імені` (indices start at one)
 - `додати 4 до списку числа.` appends; `прибрати 2 з списку числа.` removes by index
 - `кількість числа`, `текст 42`, `число «42»`; empty value: `порожнє`
 - comment: `//` to the end of the line
@@ -131,11 +138,47 @@ or `порожнє`. Use `далі цикл.` or `зупинити цикл.` fo
 `порожнє значення` for the empty value when a name conflicts.
 
 Variables can share a list; changes are visible through each name. A list
-cannot contain itself, directly or indirectly. Indices must be whole numbers
-within the list. `кількість` accepts lists and text. `текст` converts a value
+cannot contain itself, directly or through another list or record. Indices
+must be whole numbers within the list or text. `кількість` and `довжина` accept
+lists, text, and records. `текст` converts a value
 as printed; `число` accepts a number or a complete numeric string without
 extra characters. Invalid types and numeric strings produce errors. In double
 quotes, `\n` means a newline, `\\` a backslash, and `\"` a quote; `«»` is literal.
+
+## Records And Nested Data
+
+A record is a value with named fields, not a class or a custom type:
+
+```text
+нехай координати це запис з x 1 та шириною 3.
+написати поле x у координатах.
+написати поле ширину у координатах.
+написати довжина координат.
+```
+
+Field names use the same spelling, ending, and optional dictionary rules as
+declared names: exact spelling first, then endings, then exactly one common stem. An
+unknown or ambiguous field, or field access on a non-record, produces an error
+with the source position. Fields with the same previous ending key cannot be
+repeated. When a first field name could start another expression, group it:
+`запис з (довжина) 3`. Contextual words used as field names can be grouped too.
+
+An empty record is `запис`; an already declared name `запис` takes precedence,
+so `порожній запис` gives an unambiguous empty record. Printing produces forms
+such as `запис з x 1 та y 2`. Equality compares field names and values without
+regard to field order, using the same name rules; an ambiguous match is not
+equal. Different value types are not implicitly equal: `1 дорівнює «1»` is `ні`.
+
+Lists and records can contain other lists and records. Group nested literals
+to bind commas and `та` to the intended level, for example
+`список з (запис з x 1 та y 2) та (список з 3 та 4)`. Parentheses also group
+arithmetic. Nested lists remain shared values; appending a value that would
+create a cycle through a record is rejected.
+
+`літера 1 у тексті` returns a text containing one Unicode code point, not one
+byte. Indices start at one; zero, fractional, empty, out-of-range indices and
+non-text values produce runtime errors. A grapheme consisting of several code
+points, such as a letter followed by a combining mark, occupies several positions.
 
 Not in this version: modules, custom types, a free case system, a bytecode
 file format, a debugger, and completion.
@@ -161,6 +204,21 @@ list that moves the cursor to the reported line. The window starts with the
 language features example. Input is disabled there by default: to try
 `прочитати` through the command, change `нехай читати це ні` to
 `нехай читати це так`. The editor calls the same `Engine` as the command.
+
+Latin letters `A–Z` and `a–z` in identifiers are highlighted in dark yellow on light editor
+backgrounds and light yellow on dark ones to distinguish
+them from Cyrillic, such as Latin `y` from Ukrainian `у`. In mixed identifiers
+only Latin letters are highlighted; strings and comments retain their colors.
+
+The “Налаштування → Шрифт програми…” menu opens a font and size selector with
+a preview. The editor defaults to the system fixed-width font at 12 points;
+the selectable range is 6–72 points. “Зберегти” applies and persists the
+selection for future launches, while “Скасувати” leaves it unchanged. The
+setting affects program text, not the output pane, and is stored per user
+using Qt's platform settings.
+On Linux this is usually `~/.config/Nightingale/Nightingale.conf`, or the
+corresponding file under `$XDG_CONFIG_HOME`; the keys are `editor/fontFamily`
+and `editor/fontSize`. Invalid stored values fall back to their defaults.
 
 ```sh
 ./build/gui/apps/gui/nightingale-gui
