@@ -1,11 +1,15 @@
 #include <catch2/catch_test_macros.hpp>
 #include <core/engine.hpp>
 
+#include "../libs/core/src/internal/names.hpp"
+
 #include <atomic>
 #include <fstream>
 #include <iterator>
 #include <sstream>
 #include <string>
+#include <thread>
+#include <vector>
 
 namespace {
 
@@ -315,6 +319,109 @@ TEST_CASE("Case forms of a name share one value", "[vm]") {
   const auto result = run("нехай шириною це 4.\nнаписати ширину.\n", output);
   REQUIRE(result.status == ngl::core::RunStatus::Ok);
   REQUIRE(output == "4\n");
+}
+
+TEST_CASE("Name resolver uses only unambiguous Ukrainian dictionary stems", "[vm]") {
+  ngl::core::NameResolver resolver;
+  REQUIRE_FALSE(resolver.stem("window").has_value());
+  REQUIRE_FALSE(resolver.stem("$межа").has_value());
+  REQUIRE_FALSE(resolver.stem("якщо").has_value());
+  REQUIRE_FALSE(resolver.stem("словоxyz").has_value());
+  REQUIRE_FALSE(resolver.stem("вигадокрайфлекс").has_value());
+  if (resolver.hasDictionary()) {
+    REQUIRE(resolver.stem("вікно") == std::optional<std::string>{"вікно"});
+    REQUIRE(resolver.stem("ВІКОН") == std::optional<std::string>{"вікно"});
+  } else {
+    REQUIRE_FALSE(resolver.stem("вікно").has_value());
+  }
+}
+
+TEST_CASE("Dictionary resolves declared names without changing unknown-name diagnostics", "[vm]") {
+  ngl::core::NameResolver resolver;
+  std::string output;
+  if (!resolver.hasDictionary()) {
+    const auto fallback = run("нехай вікно це 7.\nнаписати вікон.\n", output);
+    REQUIRE(fallback.status == ngl::core::RunStatus::Error);
+    REQUIRE(fallback.diagnostics.front().message.find("вікон") != std::string::npos);
+    return;
+  }
+  auto result = run("нехай вікно це 7.\nнаписати вікон.\n", output);
+  REQUIRE(result.status == ngl::core::RunStatus::Ok);
+  REQUIRE(output == "7\n");
+  result = run("написати вікон.\n", output);
+  REQUIRE(result.status == ngl::core::RunStatus::Error);
+  REQUIRE(result.diagnostics.front().message.find("вікон") != std::string::npos);
+  result = run("нехай нога це 1.\nнехай ніг це 2.\nнаписати нозі.\n", output);
+  REQUIRE(result.status == ngl::core::RunStatus::Error);
+  REQUIRE(result.diagnostics.front().message.find("Неоднозначне") != std::string::npos);
+  REQUIRE(result.diagnostics.front().message.find("нозі") != std::string::npos);
+  REQUIRE(result.diagnostics.front().line == 3);
+  result = run("нехай вікно це 7.\nнехай вікон це 9.\nнаписати вікно, вікон, вікнами.\n", output);
+  REQUIRE(result.status == ngl::core::RunStatus::Ok);
+  REQUIRE(output == "797\n");
+  result = run("дія вікно дає повернути 4. кінець.\nнаписати вікон.\n", output);
+  REQUIRE(result.status == ngl::core::RunStatus::Ok);
+  REQUIRE(output == "4\n");
+  result = run("дія змінити з вікно дає\n"
+               "  нехай вікон це 5.\n"
+               "  повернути вікно.\n"
+               "кінець.\n"
+               "написати змінити з 1.\n",
+               output);
+  REQUIRE(result.status == ngl::core::RunStatus::Ok);
+  REQUIRE(output == "1\n");
+}
+
+TEST_CASE("Existing declarations and suffix lookup stay compatible", "[vm]") {
+  std::string output;
+  auto result = run("нехай вікно це 7.\nнехай вікон це 9.\n"
+                    "написати вікно, вікон, вікнами.\n",
+                    output);
+  REQUIRE(result.status == ngl::core::RunStatus::Ok);
+  REQUIRE(output == "797\n");
+  result = run("дія змінити з вікно дає\n"
+               "  нехай вікон це 5.\n"
+               "  повернути вікно.\n"
+               "кінець.\n"
+               "написати змінити з 1.\n",
+               output);
+  REQUIRE(result.status == ngl::core::RunStatus::Ok);
+  REQUIRE(output == "1\n");
+  result = run("дія вікно дає повернути 7. кінець.\n"
+               "дія вікон дає повернути 9. кінець.\n"
+               "написати вікно, вікон, вікнами.\n",
+               output);
+  REQUIRE(result.status == ngl::core::RunStatus::Ok);
+  REQUIRE(output == "797\n");
+  result = run("нехай вікно це 11.\n"
+               "дія перевірка з вікон дає повернути вікнами. кінець.\n"
+               "написати перевірка з 22.\n",
+               output);
+  REQUIRE(result.status == ngl::core::RunStatus::Ok);
+  REQUIRE(output == "11\n");
+}
+
+TEST_CASE("Dictionary name lookup is safe across concurrent runs", "[vm]") {
+  ngl::core::NameResolver resolver;
+  if (!resolver.hasDictionary()) {
+    REQUIRE_FALSE(resolver.stem("вікон").has_value());
+    return;
+  }
+  constexpr std::size_t count = 4;
+  std::vector<std::thread> threads;
+  std::vector<ngl::core::RunResult> results(count);
+  std::vector<std::string> outputs(count);
+  for (std::size_t index = 0; index < count; ++index) {
+    threads.emplace_back(
+      [&, index] { results[index] = run("нехай вікно це 7.\nнаписати вікон.\n", outputs[index]); });
+  }
+  for (auto &thread : threads) {
+    thread.join();
+  }
+  for (std::size_t index = 0; index < count; ++index) {
+    REQUIRE(results[index].status == ngl::core::RunStatus::Ok);
+    REQUIRE(outputs[index] == "7\n");
+  }
 }
 
 TEST_CASE("While, logic and lists", "[vm]") {

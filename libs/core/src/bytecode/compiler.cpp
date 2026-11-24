@@ -72,6 +72,7 @@ private:
   std::uint32_t localCount_ = 0;
   int tempSerial_ = 0;
   std::vector<LoopJumps> loops_;
+  NameResolver names_;
 
   void fail(int line, int column, const std::string &message) {
     if (diagnostics_.size() < 20) {
@@ -101,7 +102,8 @@ private:
     chunk_->localNames[slot] = name;
   }
 
-  [[nodiscard]] int findFunction(const std::string &key) const {
+  [[nodiscard]] int findFunction(const std::string &name) const {
+    const std::string key = nounKey(name);
     for (std::size_t index = 0; index < program_.functions.size(); ++index) {
       if (program_.functions[index].key == key) {
         return static_cast<int>(index);
@@ -156,7 +158,7 @@ private:
       }
     }
 
-    const int existing = findFunction(key);
+    const int existing = findFunction(statement.name);
     if (existing >= 0) {
       CompiledFunction &function = program_.functions[static_cast<std::size_t>(existing)];
       function.name = statement.name;
@@ -196,7 +198,8 @@ private:
     if (isBuiltinKey(key)) {
       fail(line, column, "«" + name + "» є вбудованою назвою.");
     }
-    if (findFunction(key) >= 0) {
+    const int function = findFunction(name);
+    if (function >= 0) {
       fail(line, column, "Назва «" + name + "» уже є дією.");
     }
     if (inFunction_) {
@@ -228,7 +231,7 @@ private:
     return static_cast<std::uint32_t>(program_.globalNames.size() - 1);
   }
 
-  [[nodiscard]] Binding lookup(const std::string &name) const {
+  [[nodiscard]] Binding lookup(const std::string &name) {
     const std::string folded = lowerUtf8(name);
     const std::string key = nounKey(name);
     auto matchesExact = [&](const std::string &candidate) {
@@ -293,7 +296,7 @@ private:
       const CompiledFunction &function = program_.functions[index];
       if (matchesExact(function.name)) {
         functionExact = static_cast<int>(index);
-      } else if (function.key == key) {
+      } else if (matchesKey(function.name)) {
         functionFuzzy = static_cast<int>(index);
         ++functionFuzzyCount;
       }
@@ -332,7 +335,54 @@ private:
     if (matchesExact("число")) {
       return Binding{BindingKind::Native, static_cast<std::uint32_t>(NativeId::Number), 1, "число"};
     }
-    return Binding{};
+    return lookupDictionary(name);
+  }
+
+  [[nodiscard]] Binding lookupDictionary(const std::string &name) {
+    const auto stem = names_.stem(name);
+    if (!stem) {
+      return Binding{};
+    }
+    const auto matchesStem = [&](const std::string &candidate) {
+      return names_.stem(candidate) == stem;
+    };
+    Binding result;
+    if (inFunction_) {
+      for (const Local &local : locals_) {
+        if (matchesStem(local.name)) {
+          if (result.kind != BindingKind::Missing) {
+            return Binding{BindingKind::Ambiguous, 0, 0, name};
+          }
+          result = Binding{BindingKind::Local, local.slot, 0, local.name};
+        }
+      }
+      if (result.kind != BindingKind::Missing) {
+        return result;
+      }
+    }
+    for (std::size_t index = 0; index < program_.globalNames.size(); ++index) {
+      const std::string &global = program_.globalNames[index];
+      if (!global.empty() && global.front() != '$' && matchesStem(global)) {
+        if (result.kind != BindingKind::Missing) {
+          return Binding{BindingKind::Ambiguous, 0, 0, name};
+        }
+        result = Binding{BindingKind::Global, static_cast<std::uint32_t>(index), 0, global};
+      }
+    }
+    if (result.kind != BindingKind::Missing) {
+      return result;
+    }
+    for (std::size_t index = 0; index < program_.functions.size(); ++index) {
+      const CompiledFunction &function = program_.functions[index];
+      if (matchesStem(function.name)) {
+        if (result.kind != BindingKind::Missing) {
+          return Binding{BindingKind::Ambiguous, 0, 0, name};
+        }
+        result = Binding{BindingKind::Function, static_cast<std::uint32_t>(index), function.arity,
+                         function.name};
+      }
+    }
+    return result;
   }
 
   std::uint32_t emitConst(Constant constant, int line, int column) {
@@ -554,7 +604,7 @@ private:
   }
 
   void compileFunc(const Stmt &statement) {
-    const int index = findFunction(nounKey(statement.name));
+    const int index = findFunction(statement.name);
     if (index < 0) {
       return;
     }

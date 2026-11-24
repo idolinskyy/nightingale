@@ -43,8 +43,8 @@ are in Ukrainian and point at a line and column.
 
 The same program is in [examples/привітання.слв](examples/привітання.слв).
 `ім'я` / `імені`, `числа` / `число` and `шириною` / `ширину` are forms of one
-name. Only a short list of case endings is recognized; a full morphological
-dictionary is not.
+name. The engine recognizes a short list of endings and can additionally use
+a Ukrainian Hunspell dictionary.
 The more complete [examples/можливості.слв](examples/можливості.слв) also
 demonstrates lists, loops, logic, and conversions.
 
@@ -62,6 +62,42 @@ checks a stop flag between instructions, which is how the editor halts a run.
 
 Values are dynamic: number, text, bool (`так` / `ні`), list, and empty.
 Unknown names and the wrong number of arguments are rejected before execution.
+
+## Name Forms
+
+Lookup preserves the previous rules. It first searches declared names by
+spelling or a short list of endings. Inside an action, local names are checked
+first, followed by globals, actions, and built-ins. Exact spelling takes
+precedence over an ending match within each group. Case and apostrophe variants
+are normalized; diagnostics retain the spelling used in the program.
+
+Only if that lookup fails, and a Ukrainian Hunspell dictionary is available,
+the engine compares stems of the reference and already declared names. It
+consults the dictionary only for names containing Ukrainian letters and no
+Latin letters, excluding keywords and internal names such as `$межа`. It uses
+`stem`, never spelling suggestions. Both forms must have exactly one identical
+stem. Multiple matching names in one group produce `Неоднозначне ім'я`; missing
+or ambiguous stems are not guessed. If no declared name matches, the name
+remains unknown. At the dictionary stage local names take precedence over
+globals, and globals over actions.
+
+For example, with the dictionary, `нехай вікно це 7.` allows the value to be
+read as `вікон` when the older lookup does not find that form. Without the
+dictionary, that reference may be unknown. A name already resolved by the
+previous lookup is not reinterpreted, even when another name has the same stem.
+
+Declarations and updates via `нехай`, loop counters, parameters, and action
+declarations still use only the previous name rules. For example,
+`нехай вікно це 7. нехай вікон це 9.` creates two values, rather than updating
+the first. To update an existing value, use the same spelling or a form
+recognized by the previous ending rules. This preserves existing programs;
+dictionary matching extends references to names, not their declarations.
+
+The dictionary is loaded once per process when first needed, access is
+synchronized, and stem results are cached for each compilation. If dictionary
+files are missing, unreadable, or not UTF-8, the engine uses the ending rules.
+Restart the program after changing dictionary files. The editor does not
+consult Hunspell independently of the engine.
 
 ## Language, first version
 
@@ -137,6 +173,9 @@ language features example. Input is disabled there by default: to try
   This tree is tested with GCC 16 and libstdc++ 16 on Linux.
 - Qt 6 Widgets, including moc. On Debian or Ubuntu the package is usually
   `qt6-base-dev`. Qt is not downloaded by the project.
+- Optional: Hunspell development files and the UTF-8 Ukrainian `uk_UA.aff`
+  and `uk_UA.dic` files. On Debian or Ubuntu these are usually provided by
+  `libhunspell-dev` and `hunspell-uk`.
 - Optional: clangd, clang-format, and clang-tidy.
 
 Catch2 v3.5.2 is fetched when tests are enabled. The first configuration needs
@@ -149,6 +188,10 @@ cmake --preset dev
 cmake --build --preset dev
 ctest --preset dev
 ./build/dev/apps/cli/nightingale examples/привітання.слв
+
+cmake -S . -B build/without-hunspell -G Ninja -DBUILD_GUI=OFF -DENABLE_HUNSPELL=OFF
+cmake --build build/without-hunspell
+ctest --test-dir build/without-hunspell --output-on-failure
 
 cmake --preset release
 cmake --build --preset release
@@ -176,14 +219,25 @@ ignored `CMakeUserPresets.json`:
 Other presets: `sanitized` (ASan and UBSan) and `analyze` (clang-tidy).
 `format` and `format-check` exist when clang-format is found.
 
-| Option                      | Default | Purpose                      |
-| --------------------------- | ------- | ---------------------------- |
-| `BUILD_APPS`                | ON      | Build the command            |
-| `BUILD_GUI`                 | ON      | Build the editor             |
-| `BUILD_TESTS`               | ON      | Fetch Catch2 and build tests |
-| `ENABLE_WARNINGS_AS_ERRORS` | OFF     | Fail on project warnings     |
-| `ENABLE_SANITIZERS`         | OFF     | Enable ASan and UBSan        |
-| `ENABLE_CLANG_TIDY`         | OFF     | Analyze project sources      |
+`ENABLE_HUNSPELL` defaults to ON. At configure time CMake looks for the library
+and the `uk_UA.aff` / `uk_UA.dic` pair, including in `/usr/share/hunspell`.
+The `Ukrainian name forms` CMake message reports the selected mode. If any
+dependency is missing, configuration succeeds and the build uses ending rules.
+Reconfigure after installing a dictionary. Custom file paths can be supplied
+through the CMake variables `HUNSPELL_UK_AFF` and `HUNSPELL_UK_DIC`.
+Their discovered paths are embedded in the build and must remain accessible at
+runtime; missing files cause a fallback. A Hunspell-enabled build also requires
+the shared library at runtime.
+
+| Option                      | Default | Purpose                           |
+| --------------------------- | ------- | --------------------------------- |
+| `BUILD_APPS`                | ON      | Build the command                 |
+| `BUILD_GUI`                 | ON      | Build the editor                  |
+| `BUILD_TESTS`               | ON      | Fetch Catch2 and build tests      |
+| `ENABLE_WARNINGS_AS_ERRORS` | OFF     | Fail on project warnings          |
+| `ENABLE_SANITIZERS`         | OFF     | Enable ASan and UBSan             |
+| `ENABLE_CLANG_TIDY`         | OFF     | Analyze project sources           |
+| `ENABLE_HUNSPELL`           | ON      | Use the dictionary when available |
 
 Clangd reads `build/gui/compile_commands.json` (see `.clangd`). Configure
 `gui` or `gui-local` before editing, then restart the language server if the
