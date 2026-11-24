@@ -56,6 +56,146 @@ TEST_CASE("Engine checks source without executing it", "[vm]") {
   REQUIRE(invalid.diagnostics.front().span.endColumn == 18);
 }
 
+TEST_CASE("Engine check exposes declarations and original action parameters", "[vm]") {
+  ngl::core::Engine engine;
+  const auto result = engine.check("нехай ім'я це «Олена».\n"
+                                   "дія площа з шириною та висотою дає\n"
+                                   "  нехай результат це ширину.\n"
+                                   "  повернути результат.\n"
+                                   "кінець.\n"
+                                   "для кожного числа від 1 до 2 кінець.\n");
+  REQUIRE(result.status == ngl::core::RunStatus::Ok);
+  REQUIRE(result.symbols.size() == 6);
+  REQUIRE(result.symbols[0].name == "ім'я");
+  REQUIRE(result.symbols[0].declaration.startLine == 1);
+  REQUIRE(result.symbols[0].declaration.startColumn == 7);
+  REQUIRE(result.symbols[1].kind == ngl::core::SymbolKind::Action);
+  REQUIRE(result.symbols[1].name == "площа");
+  REQUIRE(result.symbols[1].arity == 2);
+  REQUIRE(result.symbols[1].parameters == std::vector<std::string>{"шириною", "висотою"});
+  REQUIRE(result.symbols[2].kind == ngl::core::SymbolKind::Parameter);
+  REQUIRE(result.symbols[2].local);
+  REQUIRE(result.symbols[2].scope.startLine == 2);
+  REQUIRE(result.symbols[2].scope.endLine == 5);
+  REQUIRE(result.symbols[4].name == "результат");
+  REQUIRE(result.symbols[4].local);
+  REQUIRE(result.symbols[5].name == "числа");
+  REQUIRE_FALSE(result.symbols[5].local);
+}
+
+TEST_CASE("Engine check exposes record fields", "[vm]") {
+  ngl::core::Engine engine;
+  const auto result = engine.check("нехай точка це запис з x 1 та y 2.\n");
+  REQUIRE(result.status == ngl::core::RunStatus::Ok);
+  REQUIRE(result.symbols.size() == 1);
+  REQUIRE(result.symbols.front().kind == ngl::core::SymbolKind::Record);
+  REQUIRE(result.symbols.front().members == std::vector<std::string>{"x", "y"});
+}
+
+TEST_CASE("Declaration scopes remain distinct across actions and syntax errors", "[vm]") {
+  ngl::core::Engine engine;
+  const auto result = engine.check("дія перша з alpha дає\n"
+                                   "  нехай localA це alpha.\n"
+                                   "кінець.\n"
+                                   "дія друга з beta дає\n"
+                                   "  нехай localB це beta.\n"
+                                   "кінець.\n"
+                                   "нехай помилка це .\n");
+  REQUIRE(result.status == ngl::core::RunStatus::Error);
+  REQUIRE(result.symbols.size() == 7);
+  REQUIRE(result.symbols[1].scope.startLine == 1);
+  REQUIRE(result.symbols[1].scope.endLine == 3);
+  REQUIRE(result.symbols[4].scope.startLine == 4);
+  REQUIRE(result.symbols[4].scope.endLine == 6);
+  REQUIRE(result.symbols[6].name == "помилка");
+}
+
+TEST_CASE("Engine resolves declaration positions using the language name rules", "[vm]") {
+  ngl::core::Engine engine;
+  const std::string source = "нехай шириною це 4.\n"
+                             "дія площа з шириною дає\n"
+                             "  повернути ширину.\n"
+                             "кінець.\n"
+                             "написати ширину.\n"
+                             "написати площа з 3.\n";
+  auto declaration = engine.declaration(source, 3, 14);
+  REQUIRE(declaration.has_value());
+  REQUIRE(declaration->kind == ngl::core::SymbolKind::Parameter);
+  REQUIRE(declaration->declaration.startLine == 2);
+  declaration = engine.declaration(source, 5, 14);
+  REQUIRE(declaration.has_value());
+  REQUIRE(declaration->kind == ngl::core::SymbolKind::Value);
+  REQUIRE(declaration->declaration.startLine == 1);
+  declaration = engine.declaration(source, 6, 12);
+  REQUIRE(declaration.has_value());
+  REQUIRE(declaration->kind == ngl::core::SymbolKind::Action);
+  REQUIRE(declaration->declaration.startLine == 2);
+  REQUIRE_FALSE(engine.declaration(source, 6, 1).has_value());
+}
+
+TEST_CASE("Engine supplies language keywords for completion", "[vm]") {
+  ngl::core::Engine engine;
+  const auto words = engine.keywords();
+  REQUIRE(std::find(words.begin(), words.end(), "нехай") != words.end());
+  REQUIRE(std::find(words.begin(), words.end(), "записати") != words.end());
+  REQUIRE(std::find(words.begin(), words.end(), "прочитати файл") != words.end());
+}
+
+TEST_CASE("Formatter preserves strings, comments and program behavior", "[vm]") {
+  ngl::core::Engine engine;
+  const std::string source = "нехай   x  це  2.\n"
+                             "якщо  x більша    за 1,тоді\n"
+                             "написати  «а  // б»,x. // коментар  з пробілами\n"
+                             "інакше\nнаписати \"a  b\".\nкінець.\n";
+  const auto formatted = engine.format(source);
+  REQUIRE(formatted.status == ngl::core::RunStatus::Ok);
+  REQUIRE(formatted.text == "нехай x це 2.\n"
+                            "якщо x більша за 1, тоді\n"
+                            "    написати «а  // б», x. // коментар  з пробілами\n"
+                            "інакше\n    написати \"a  b\".\nкінець.\n");
+  REQUIRE(engine.format(formatted.text).text == formatted.text);
+  std::string before;
+  std::string after;
+  REQUIRE(run(source, before).status == ngl::core::RunStatus::Ok);
+  REQUIRE(run(formatted.text, after).status == ngl::core::RunStatus::Ok);
+  REQUIRE(before == "а  // б2\n");
+  REQUIRE(after == before);
+  const auto invalid = engine.format("нехай x це .\n");
+  REQUIRE(invalid.status == ngl::core::RunStatus::Error);
+  REQUIRE(invalid.text == "нехай x це .\n");
+}
+
+TEST_CASE("Formatter preserves CRLF and operators split by comments", "[vm]") {
+  ngl::core::Engine engine;
+  const std::string source = "якщо  2 не // примітка  з пробілами\r\n"
+                             "  менша   за 2, тоді\r\n"
+                             "написати «так».\r\n"
+                             "кінець.\r\n";
+  const auto formatted = engine.format(source);
+  REQUIRE(formatted.status == ngl::core::RunStatus::Ok);
+  REQUIRE(formatted.text.find("// примітка  з пробілами\r\n") != std::string::npos);
+  REQUIRE(formatted.text.find("    написати «так».\r\n") != std::string::npos);
+  std::string output;
+  REQUIRE(run(formatted.text, output).status == ngl::core::RunStatus::Ok);
+  REQUIRE(output == "так\n");
+}
+
+TEST_CASE("Declaration navigation respects dictionary ambiguity", "[vm]") {
+  ngl::core::Engine engine;
+  ngl::core::NameResolver resolver;
+  const std::string source = "нехай точка це 7.\nнаписати точці.\n";
+  const auto declaration = engine.declaration(source, 2, 12);
+  if (resolver.hasDictionary()) {
+    REQUIRE(declaration.has_value());
+    REQUIRE(declaration->name == "точка");
+    REQUIRE(declaration->declaration.startLine == 1);
+    const std::string ambiguous = "нехай точка це 7.\nнехай точок це 8.\nнаписати точці.\n";
+    REQUIRE_FALSE(engine.declaration(ambiguous, 3, 12).has_value());
+  } else {
+    REQUIRE_FALSE(declaration.has_value());
+  }
+}
+
 TEST_CASE("Engine reports syntax and later compilation errors together", "[vm]") {
   ngl::core::Engine engine;
   const auto result = engine.check("нехай x це .\n"

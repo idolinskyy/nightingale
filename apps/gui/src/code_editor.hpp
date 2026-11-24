@@ -1,0 +1,626 @@
+#pragma once
+
+#include <core/diagnostic.hpp>
+#include <core/engine.hpp>
+
+#include "line_highlighter.hpp"
+
+#include <QAbstractItemView>
+#include <QCompleter>
+#include <QHash>
+#include <QKeyEvent>
+#include <QMouseEvent>
+#include <QPainter>
+#include <QPlainTextEdit>
+#include <QResizeEvent>
+#include <QScrollBar>
+#include <QStandardItemModel>
+#include <QTextBlock>
+#include <QTextLayout>
+#include <QToolTip>
+
+#include <algorithm>
+#include <vector>
+
+class CodeEditor;
+
+class LineNumberArea : public QWidget {
+public:
+  explicit LineNumberArea(CodeEditor *editor);
+  QSize sizeHint() const override;
+
+protected:
+  void paintEvent(QPaintEvent *event) override;
+
+private:
+  CodeEditor *editor_;
+};
+
+class CodeEditor : public QPlainTextEdit {
+public:
+  explicit CodeEditor(QWidget *parent = nullptr) : QPlainTextEdit(parent) {
+    lineNumbers_ = new LineNumberArea(this);
+    lineNumbers_->setObjectName(QStringLiteral("lineNumberArea"));
+    completionModel_ = new QStandardItemModel(this);
+    completionModel_->setObjectName(QStringLiteral("completionModel"));
+    completer_ = new QCompleter(completionModel_, this);
+    completer_->setWidget(this);
+    completer_->setCaseSensitivity(Qt::CaseInsensitive);
+    completer_->setCompletionMode(QCompleter::PopupCompletion);
+    setMouseTracking(true);
+    viewport()->setMouseTracking(true);
+    completer_->popup()->installEventFilter(this);
+    connect(completer_, QOverload<const QModelIndex &>::of(&QCompleter::activated), this,
+            [this](const QModelIndex &index) {
+              QTextCursor cursor = textCursor();
+              const int position = cursor.positionInBlock();
+              if (position > 0 && !cursor.block().text().at(position - 1).isSpace()) {
+                cursor.select(QTextCursor::WordUnderCursor);
+              }
+              cursor.insertText(index.data(Qt::UserRole).toString());
+              setTextCursor(cursor);
+            });
+    connect(this, &QPlainTextEdit::blockCountChanged, this, [this] { updateGutterWidth(); });
+    connect(this, &QPlainTextEdit::textChanged, this, [this] {
+      if (!symbols_.empty()) {
+        symbols_.clear();
+        updateCompletionModel();
+      }
+    });
+    connect(this, &QPlainTextEdit::updateRequest, this, [this](const QRect &rect, int delta) {
+      if (delta != 0) {
+        lineNumbers_->scroll(0, delta);
+      } else {
+        lineNumbers_->update(0, rect.y(), lineNumbers_->width(), rect.height());
+      }
+      if (rect.contains(viewport()->rect())) {
+        updateGutterWidth();
+      }
+    });
+    updateGutterWidth();
+  }
+
+  [[nodiscard]] int lineNumberAreaWidth() const {
+    int digits = 1;
+    for (int lines = std::max(1, blockCount()); lines >= 10; lines /= 10) {
+      ++digits;
+    }
+    return 12 + fontMetrics().horizontalAdvance(QLatin1Char('9')) * digits;
+  }
+
+  [[nodiscard]] int sourcePosition(int line, int column) const {
+    const QTextBlock block = document()->findBlockByNumber(line - 1);
+    if (!block.isValid()) {
+      return document()->characterCount() - 1;
+    }
+    const QString text = block.text();
+    int offset = 0;
+    for (int codepoint = 1; codepoint < column && offset < text.size(); ++codepoint) {
+      if (text.at(offset).isHighSurrogate() && offset + 1 < text.size() &&
+          text.at(offset + 1).isLowSurrogate()) {
+        ++offset;
+      }
+      ++offset;
+    }
+    return block.position() + offset;
+  }
+
+  void setDiagnostics(const std::vector<ngl::core::Diagnostic> &diagnostics) {
+    QList<QTextEdit::ExtraSelection> selections;
+    for (const auto &diagnostic : diagnostics) {
+      const auto &span = diagnostic.span;
+      int start = sourcePosition(span.startLine, span.startColumn);
+      int end = sourcePosition(span.endLine, span.endColumn);
+      if (end < start) {
+        continue;
+      }
+      if (end == start) {
+        const int documentEnd = document()->characterCount() - 1;
+        if (start < documentEnd) {
+          ++end;
+        } else if (start > 0) {
+          --start;
+        } else {
+          continue;
+        }
+      }
+      QTextEdit::ExtraSelection selection;
+      selection.cursor = QTextCursor(document());
+      selection.cursor.setPosition(start);
+      selection.cursor.setPosition(end, QTextCursor::KeepAnchor);
+      selection.format.setUnderlineStyle(QTextCharFormat::WaveUnderline);
+      selection.format.setUnderlineColor(QColor(200, 45, 45));
+      selections.push_back(selection);
+    }
+    setExtraSelections(selections);
+  }
+
+  [[nodiscard]] QString detailedTooltipText(const QString &word, int line = 0,
+                                            int column = 0) const {
+    if (word.isEmpty()) {
+      return {};
+    }
+
+    static const QHash<QString, std::pair<QString, QString>> builtins = {
+      {QStringLiteral("довжина"),
+       {QStringLiteral("Вбудована дія"),
+        QStringLiteral("Кількість елементів у тексті чи списку. Аргументів: 1.")}},
+      {QStringLiteral("прочитати"),
+       {QStringLiteral("Вбудована дія"),
+        QStringLiteral("Зчитати рядок із введення. Аргументів немає.")}},
+      {QStringLiteral("прочитати файл"),
+       {QStringLiteral("Вбудована дія"),
+        QStringLiteral("Зчитати текст із шляху до файлу. Аргументів: 1.")}},
+      {QStringLiteral("кількість"),
+       {QStringLiteral("Вбудована дія"), QStringLiteral("Кількість елементів. Аргументів: 1.")}},
+      {QStringLiteral("текст"),
+       {QStringLiteral("Вбудована дія"),
+        QStringLiteral("Перетворити значення на текст. Аргументів: 1.")}},
+      {QStringLiteral("число"),
+       {QStringLiteral("Вбудована дія"),
+        QStringLiteral("Перетворити значення на число. Аргументів: 1.")}},
+      {QStringLiteral("округлити"),
+       {QStringLiteral("Вбудована дія"), QStringLiteral("Округлити число. Аргументів: 1.")}},
+      {QStringLiteral("остача"),
+       {QStringLiteral("Вбудована дія"), QStringLiteral("Остача від ділення. Аргументів: 2.")}},
+      {QStringLiteral("модуль"),
+       {QStringLiteral("Вбудована дія"),
+        QStringLiteral("Абсолютне значення числа. Аргументів: 1.")}},
+      {QStringLiteral("записати"),
+       {QStringLiteral("Вбудована дія"), QStringLiteral("Додати текст у файл. Аргументів: 2.")}},
+      {QStringLiteral("зараз"),
+       {QStringLiteral("Вбудована дія"), QStringLiteral("Поточні дата й час. Аргументів немає.")}},
+    };
+
+    if (!tooltipSource_.isEmpty() && line > 0 && column > 0) {
+      ngl::core::Engine engine;
+      if (const auto resolved = engine.declaration(tooltipSource_.toStdString(), line, column)) {
+        QString kind;
+        QString details;
+        if (resolved->kind == ngl::core::SymbolKind::Action) {
+          kind = QStringLiteral("Дія");
+          QStringList parameters;
+          for (const std::string &parameter : resolved->parameters) {
+            parameters.push_back(QString::fromStdString(parameter).toHtmlEscaped());
+          }
+          details = parameters.isEmpty()
+                      ? QStringLiteral("Аргументів немає")
+                      : QStringLiteral("Аргументів: %1<br>Параметри: ").arg(parameters.size()) +
+                          QStringLiteral("<code>") +
+                          parameters.join(QStringLiteral("</code>, <code>")) +
+                          QStringLiteral("</code>");
+        } else if (resolved->kind == ngl::core::SymbolKind::Parameter) {
+          kind = QStringLiteral("Параметр дії");
+          details = QStringLiteral("Видимий у рядках %1–%2")
+                      .arg(resolved->scope.startLine)
+                      .arg(resolved->scope.endLine);
+        } else if (resolved->kind == ngl::core::SymbolKind::Record) {
+          kind = QStringLiteral("Запис");
+          QStringList members;
+          for (const std::string &member : resolved->members) {
+            members.push_back(QString::fromStdString(member).toHtmlEscaped());
+          }
+          details = members.isEmpty() ? QStringLiteral("Поля не оголошені")
+                                      : QStringLiteral("Поля: <code>") +
+                                          members.join(QStringLiteral("</code>, <code>")) +
+                                          QStringLiteral("</code>");
+        } else {
+          kind = resolved->local ? QStringLiteral("Локальна змінна") : QStringLiteral("Змінна");
+          details = resolved->local ? QStringLiteral("Значення доступне всередині дії")
+                                    : QStringLiteral("Глобальне значення програми");
+        }
+        const QString name = QString::fromStdString(resolved->name).toHtmlEscaped();
+        const QString declaration = QStringLiteral("рядок %1, стовпець %2")
+                                      .arg(resolved->declaration.startLine)
+                                      .arg(resolved->declaration.startColumn);
+        return QStringLiteral(
+                 "<div style='padding:6px'><table cellspacing='0' "
+                 "cellpadding='3'><tr><td><b>%1</b></td><td>&nbsp;&nbsp;<b>%2</b></td></tr><tr><td "
+                 "colspan='2' style='padding-top:4px'>%3</td></tr><tr><td colspan='2'><small "
+                 "style='color:#777'>Оголошення: %4</small></td></tr></table></div>")
+          .arg(name, kind.toHtmlEscaped(), details, declaration);
+      }
+    }
+
+    for (const auto &symbol : symbols_) {
+      const QString name = QString::fromStdString(symbol.name);
+      if (name.compare(word, Qt::CaseInsensitive) != 0) {
+        continue;
+      }
+      QString kind;
+      QString details;
+      if (symbol.kind == ngl::core::SymbolKind::Action) {
+        kind = QStringLiteral("Дія");
+        QStringList parameters;
+        for (const std::string &parameter : symbol.parameters) {
+          parameters.push_back(QString::fromStdString(parameter));
+        }
+        if (parameters.isEmpty()) {
+          details = QStringLiteral("Аргументів немає.");
+        } else {
+          details = QStringLiteral("Аргументів: %1. Перелік: ").arg(parameters.size()) +
+                    parameters.join(QStringLiteral(" · ")) + QStringLiteral(".");
+        }
+      } else if (symbol.kind == ngl::core::SymbolKind::Parameter) {
+        kind = QStringLiteral("Параметр дії");
+        details = QStringLiteral("Область: рядки %1–%2.")
+                    .arg(symbol.scope.startLine)
+                    .arg(symbol.scope.endLine);
+      } else if (symbol.kind == ngl::core::SymbolKind::Record) {
+        kind = QStringLiteral("Запис");
+        QStringList members;
+        for (const std::string &member : symbol.members) {
+          members.push_back(QString::fromStdString(member));
+        }
+        details = members.isEmpty() ? QStringLiteral("Поля не оголошені.")
+                                    : QStringLiteral("Поля: ") +
+                                        members.join(QStringLiteral(" · ")) + QStringLiteral(".");
+      } else {
+        kind = QStringLiteral("Змінна");
+        details = symbol.local ? QStringLiteral("Локальна змінна дії.")
+                               : QStringLiteral("Глобальна змінна.");
+      }
+      const QString declaration = QStringLiteral("Оголошення: рядок %1, стовпець %2.")
+                                    .arg(symbol.declaration.startLine)
+                                    .arg(symbol.declaration.startColumn);
+      return QStringLiteral("<b>%1</b> — %2<br>%3<br>%4")
+        .arg(name.toHtmlEscaped(), kind.toHtmlEscaped(), details.toHtmlEscaped(), declaration);
+    }
+
+    const auto found = builtins.find(word);
+    if (found != builtins.end()) {
+      return QStringLiteral("<b>%1</b> — %2<br>%3")
+        .arg(word.toHtmlEscaped(), found.value().first.toHtmlEscaped(),
+             found.value().second.toHtmlEscaped());
+    }
+    if (std::find(keywords_.begin(), keywords_.end(), word.toStdString()) != keywords_.end()) {
+      return QStringLiteral("<b>%1</b> — Ключове слово мови.").arg(word.toHtmlEscaped());
+    }
+    return {};
+  }
+
+  void setCompletionData(const std::vector<std::string> &keywords,
+                         const std::vector<ngl::core::Symbol> &symbols,
+                         std::string_view source = {}) {
+    const bool visible = completer_->popup()->isVisible();
+    const QString prefix = completer_->completionPrefix();
+    keywords_ = keywords;
+    symbols_ = symbols;
+    tooltipSource_ = source.empty()
+                       ? QString()
+                       : QString::fromUtf8(source.data(), static_cast<qsizetype>(source.size()));
+    updateCompletionModel();
+    if (visible) {
+      completer_->setCompletionPrefix(prefix);
+      if (completer_->completionCount() > 0) {
+        showCompletion();
+      }
+    }
+  }
+
+  void updateCompletionModel() {
+    completionModel_->clear();
+    const QTextCursor cursor = textCursor();
+    const int line = cursor.blockNumber() + 1;
+    const int column =
+      static_cast<int>(cursor.block().text().left(cursor.positionInBlock()).toUcs4().size()) + 1;
+    const auto add = [this](const QString &label, const QString &insertion, const QString &detail,
+                            const QString &kind) {
+      auto *item = new QStandardItem(label);
+      item->setData(insertion, Qt::UserRole);
+      item->setData(detail, Qt::UserRole + 1);
+      item->setData(kind, Qt::UserRole + 2);
+      item->setData(detail, Qt::ToolTipRole);
+      completionModel_->appendRow(item);
+    };
+    for (const std::string &word : keywords_) {
+      const QString name = QString::fromStdString(word);
+      static const QHash<QString, std::pair<QString, QString>> builtins = {
+        {QStringLiteral("довжина"),
+         {QStringLiteral("Вбудована дія"),
+          QStringLiteral("Кількість елементів у тексті чи списку · 1 аргумент")}},
+        {QStringLiteral("прочитати"),
+         {QStringLiteral("Вбудована дія"),
+          QStringLiteral("Зчитати рядок із введення · без аргументів")}},
+        {QStringLiteral("прочитати файл"),
+         {QStringLiteral("Вбудована дія"),
+          QStringLiteral("Зчитати текст із шляху до файлу · 1 аргумент")}},
+        {QStringLiteral("кількість"),
+         {QStringLiteral("Вбудована дія"), QStringLiteral("Кількість елементів · 1 аргумент")}},
+        {QStringLiteral("текст"),
+         {QStringLiteral("Вбудована дія"),
+          QStringLiteral("Перетворити значення на текст · 1 аргумент")}},
+        {QStringLiteral("число"),
+         {QStringLiteral("Вбудована дія"),
+          QStringLiteral("Перетворити значення на число · 1 аргумент")}},
+        {QStringLiteral("округлити"),
+         {QStringLiteral("Вбудована дія"), QStringLiteral("Округлити число · 1 аргумент")}},
+        {QStringLiteral("остача"),
+         {QStringLiteral("Вбудована дія"), QStringLiteral("Остача від ділення · 2 аргументи")}},
+        {QStringLiteral("модуль"),
+         {QStringLiteral("Вбудована дія"),
+          QStringLiteral("Абсолютне значення числа · 1 аргумент")}},
+        {QStringLiteral("записати"),
+         {QStringLiteral("Вбудована дія"), QStringLiteral("Додати текст у файл · 2 аргументи")}},
+        {QStringLiteral("зараз"),
+         {QStringLiteral("Вбудована дія"), QStringLiteral("Поточні дата й час · без аргументів")}},
+      };
+      const auto found = builtins.find(name);
+      if (found == builtins.end()) {
+        add(name, name, QStringLiteral("Ключове слово мови"), QStringLiteral("Ключове слово"));
+      } else {
+        add(name, name, found.value().second, found.value().first);
+      }
+    }
+    for (const auto &symbol : symbols_) {
+      if (symbol.local && (line < symbol.scope.startLine || line > symbol.scope.endLine ||
+                           (line == symbol.scope.startLine && column < symbol.scope.startColumn) ||
+                           (line == symbol.scope.endLine && column > symbol.scope.endColumn))) {
+        continue;
+      }
+      if (symbol.kind != ngl::core::SymbolKind::Action &&
+          (line < symbol.declaration.startLine ||
+           (line == symbol.declaration.startLine && column < symbol.declaration.startColumn))) {
+        continue;
+      }
+      const QString name = QString::fromStdString(symbol.name);
+      QString label = name;
+      QString detail;
+      QString kind;
+      if (symbol.kind == ngl::core::SymbolKind::Action) {
+        QStringList parameters;
+        for (const std::string &parameter : symbol.parameters) {
+          parameters.push_back(QString::fromStdString(parameter));
+        }
+        if (!parameters.isEmpty()) {
+          label += QStringLiteral(" з ") + parameters.join(QStringLiteral(" та "));
+          detail = QStringLiteral("Аргументи: ") + parameters.join(QStringLiteral(" · "));
+        } else {
+          detail = QStringLiteral("Дія без аргументів");
+        }
+        kind = QStringLiteral("Дія");
+      } else if (symbol.kind == ngl::core::SymbolKind::Parameter) {
+        detail = QStringLiteral("Параметр дії · область: рядок ") +
+                 QString::number(symbol.scope.startLine) + QStringLiteral("–") +
+                 QString::number(symbol.scope.endLine);
+        kind = QStringLiteral("Параметр");
+      } else if (symbol.kind == ngl::core::SymbolKind::Record) {
+        QStringList members;
+        for (const std::string &member : symbol.members) {
+          members.push_back(QString::fromStdString(member));
+        }
+        detail = members.isEmpty()
+                   ? QStringLiteral("Запис · поля не оголошені")
+                   : QStringLiteral("Запис · поля: ") + members.join(QStringLiteral(" · "));
+        kind = QStringLiteral("Запис");
+      } else {
+        detail = QStringLiteral("Змінна · оголошена на рядку ") +
+                 QString::number(symbol.declaration.startLine);
+        kind = QStringLiteral("Змінна");
+      }
+      if (!detail.isEmpty()) {
+        detail +=
+          QStringLiteral(" · рядок оголошення ") + QString::number(symbol.declaration.startLine);
+      }
+      add(label, name, detail, kind);
+    }
+    completionModel_->sort(0, Qt::AscendingOrder);
+  }
+
+  bool findText(const QString &text, bool backward = false) {
+    if (text.isEmpty()) {
+      return false;
+    }
+    const QTextDocument::FindFlags flags =
+      backward ? QTextDocument::FindBackward : QTextDocument::FindFlags{};
+    if (find(text, flags)) {
+      return true;
+    }
+    const QTextCursor original = textCursor();
+    QTextCursor wrapped = original;
+    wrapped.movePosition(backward ? QTextCursor::End : QTextCursor::Start);
+    setTextCursor(wrapped);
+    if (find(text, flags)) {
+      return true;
+    }
+    setTextCursor(original);
+    return false;
+  }
+
+  void applyFormattedText(const QString &text) {
+    if (text == toPlainText()) {
+      return;
+    }
+    QTextCursor cursor = textCursor();
+    const int position = cursor.position();
+    cursor.beginEditBlock();
+    cursor.select(QTextCursor::Document);
+    cursor.insertText(text);
+    cursor.endEditBlock();
+    cursor.setPosition(std::min(position, document()->characterCount() - 1));
+    setTextCursor(cursor);
+  }
+
+  void paintLineNumbers(QPaintEvent *event) {
+    QPainter painter(lineNumbers_);
+    painter.fillRect(event->rect(), palette().alternateBase());
+    QTextBlock block = firstVisibleBlock();
+    int number = block.blockNumber();
+    int top = qRound(blockBoundingGeometry(block).translated(contentOffset()).top());
+    int bottom = top + qRound(blockBoundingRect(block).height());
+    painter.setPen(palette().color(QPalette::Text));
+    while (block.isValid() && top <= event->rect().bottom()) {
+      if (block.isVisible() && bottom >= event->rect().top()) {
+        painter.drawText(0, top, lineNumbers_->width() - 5, fontMetrics().height(), Qt::AlignRight,
+                         QString::number(number + 1));
+      }
+      block = block.next();
+      top = bottom;
+      bottom = top + qRound(blockBoundingRect(block).height());
+      ++number;
+    }
+  }
+
+protected:
+  bool eventFilter(QObject *watched, QEvent *event) override {
+    if (watched == completer_->popup() && event->type() == QEvent::Wheel) {
+      completer_->popup()->hide();
+      auto *wheel = static_cast<QWheelEvent *>(event);
+      QPlainTextEdit::wheelEvent(wheel);
+      event->accept();
+      return true;
+    }
+    return QPlainTextEdit::eventFilter(watched, event);
+  }
+
+  void keyPressEvent(QKeyEvent *event) override {
+    if (completer_->popup()->isVisible()) {
+      switch (event->key()) {
+      case Qt::Key_Enter:
+      case Qt::Key_Return:
+      case Qt::Key_Escape:
+      case Qt::Key_Tab:
+      case Qt::Key_Backtab:
+        event->ignore();
+        return;
+      default:
+        break;
+      }
+    }
+    QPlainTextEdit::keyPressEvent(event);
+    if (event->key() == Qt::Key_Space && !event->modifiers() && completionAllowed()) {
+      updateCompletionModel();
+      completer_->setCompletionPrefix(QString());
+      showCompletion();
+    } else if (completer_->popup()->isVisible()) {
+      QTextCursor cursor = textCursor();
+      cursor.select(QTextCursor::WordUnderCursor);
+      completer_->setCompletionPrefix(cursor.selectedText());
+      if (completer_->completionCount() == 0) {
+        completer_->popup()->hide();
+      } else {
+        showCompletion();
+      }
+    }
+  }
+
+  void mouseMoveEvent(QMouseEvent *event) override {
+    QPlainTextEdit::mouseMoveEvent(event);
+    const QString word = wordAt(viewport()->mapFromGlobal(event->globalPosition().toPoint()));
+    if (word.isEmpty()) {
+      QToolTip::hideText();
+      return;
+    }
+    QTextCursor cursor =
+      cursorForPosition(viewport()->mapFromGlobal(event->globalPosition().toPoint()));
+    const int line = cursor.blockNumber() + 1;
+    const int column =
+      static_cast<int>(cursor.block().text().left(cursor.positionInBlock()).toUcs4().size()) + 1;
+    const QString tooltip = detailedTooltipText(word, line, column);
+    if (tooltip.isEmpty()) {
+      QToolTip::hideText();
+    } else {
+      QToolTip::showText(event->globalPosition().toPoint(), tooltip, this);
+    }
+  }
+
+  void mousePressEvent(QMouseEvent *event) override {
+    QPlainTextEdit::mousePressEvent(event);
+    if (event->button() == Qt::LeftButton) {
+      const QString word = wordAt(viewport()->mapFromGlobal(event->globalPosition().toPoint()));
+      QTextCursor cursor =
+        cursorForPosition(viewport()->mapFromGlobal(event->globalPosition().toPoint()));
+      const int line = cursor.blockNumber() + 1;
+      const int column =
+        static_cast<int>(cursor.block().text().left(cursor.positionInBlock()).toUcs4().size()) + 1;
+      const QString tooltip = detailedTooltipText(word, line, column);
+      if (!tooltip.isEmpty()) {
+        QToolTip::showText(event->globalPosition().toPoint(), tooltip, this);
+      }
+    }
+  }
+
+  void leaveEvent(QEvent *event) override {
+    QPlainTextEdit::leaveEvent(event);
+    QToolTip::hideText();
+  }
+
+  void resizeEvent(QResizeEvent *event) override {
+    QPlainTextEdit::resizeEvent(event);
+    const QRect contents = contentsRect();
+    lineNumbers_->setGeometry(contents.left(), contents.top(), lineNumberAreaWidth(),
+                              contents.height());
+  }
+
+  void changeEvent(QEvent *event) override {
+    QPlainTextEdit::changeEvent(event);
+    if (event->type() == QEvent::FontChange) {
+      updateGutterWidth();
+    }
+  }
+
+private:
+  void showCompletion() {
+    QRect area = cursorRect();
+    area.setWidth(std::max(220, completer_->popup()->sizeHintForColumn(0) +
+                                  completer_->popup()->verticalScrollBar()->sizeHint().width()));
+    completer_->complete(area);
+  }
+
+  [[nodiscard]] QString wordAt(const QPoint &viewportPosition) const {
+    QTextCursor cursor = cursorForPosition(viewportPosition);
+    const QTextBlock block = cursor.block();
+    if (!block.isValid()) {
+      return {};
+    }
+    const QString text = block.text();
+    int index = cursor.positionInBlock();
+    if (index > 0 && index < text.size() && !text.at(index).isLetterOrNumber() &&
+        text.at(index) != QChar('\'') && text.at(index) != QChar(0x02BC)) {
+      --index;
+    }
+    if (index < 0 || index >= text.size()) {
+      return {};
+    }
+    const auto isWordChar = [](const QChar character) {
+      return character.isLetterOrNumber() || character == QChar('\'') || character == QChar(0x02BC);
+    };
+    if (!isWordChar(text.at(index))) {
+      return {};
+    }
+    int start = index;
+    int end = index + 1;
+    while (start > 0 && isWordChar(text.at(start - 1))) {
+      --start;
+    }
+    while (end < text.size() && isWordChar(text.at(end))) {
+      ++end;
+    }
+    return text.mid(start, end - start);
+  }
+
+  [[nodiscard]] bool completionAllowed() const {
+    const QTextCursor cursor = textCursor();
+    const int position = cursor.positionInBlock() - 1;
+    const auto formats = cursor.block().layout()->formats();
+    for (const auto &range : formats) {
+      if (position >= range.start && position < range.start + range.length &&
+          range.format.property(nonCodeFormatProperty).toBool()) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  void updateGutterWidth() { setViewportMargins(lineNumberAreaWidth(), 0, 0, 0); }
+  LineNumberArea *lineNumbers_ = nullptr;
+  QStandardItemModel *completionModel_ = nullptr;
+  QCompleter *completer_ = nullptr;
+  std::vector<std::string> keywords_;
+  QString tooltipSource_;
+  std::vector<ngl::core::Symbol> symbols_;
+};
+
+inline LineNumberArea::LineNumberArea(CodeEditor *editor) : QWidget(editor), editor_(editor) {}
+inline QSize LineNumberArea::sizeHint() const { return QSize(editor_->lineNumberAreaWidth(), 0); }
+inline void LineNumberArea::paintEvent(QPaintEvent *event) { editor_->paintLineNumbers(event); }

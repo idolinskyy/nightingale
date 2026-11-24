@@ -5,6 +5,7 @@
 #include <atomic>
 #include <iosfwd>
 #include <memory>
+#include <optional>
 #include <string_view>
 
 namespace ngl::core {
@@ -28,9 +29,20 @@ private:
   friend class Engine;
 };
 
+struct FormatResult {
+  RunStatus status = RunStatus::Ok;
+  std::vector<Diagnostic> diagnostics;
+  std::string text;
+};
+
 class Engine {
 public:
   [[nodiscard]] RunResult check(std::string_view source) const;
+  [[nodiscard]] std::vector<std::string> keywords() const;
+  [[nodiscard]] FormatResult format(std::string_view source) const;
+
+  [[nodiscard]] std::optional<Symbol> declaration(std::string_view source, int line,
+                                                  int column) const;
 
   [[nodiscard]] RunResult run(std::string_view source, std::ostream &output,
                               const std::atomic<bool> *stop = nullptr,

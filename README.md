@@ -67,7 +67,13 @@ Unknown names and the wrong number of arguments are rejected before execution.
 
 `Engine::check(source)` parses and compiles without running the machine: it
 does not print, read input, or change a REPL session. It returns a `RunResult`
-with status and diagnostics, like `run`. The command has no separate check
+with status, diagnostics, and `symbols`, the declarations found in the text.
+Each symbol includes its original spelling, kind, position, scope, action
+arity (`arity`), and original parameter forms. The table remains available for
+declarations parsed from erroneous text. `Engine::keywords()` supplies completion words, and
+`Engine::declaration(source, line, column)` finds a declaration using the
+engine's case and scope rules without choosing an ambiguous match. The command
+has no separate check
 mode; the editor calls it on a background thread after a short typing pause
 and discards results for older text. While a program runs, execution errors
 are shown; text changed during the run is checked again afterward. Background
@@ -274,6 +280,35 @@ to the next run. An empty field immediately produces end of input. Input is
 disabled in the example by default: change `нехай читати це ні` to
 `нехай читати це так` to use the field or the command's standard input. The
 editor calls the same `Engine` as the command.
+
+The side rail shows line numbers, and diagnostic spans receive wavy underlines.
+Selecting an error moves the cursor to its source position. After a space in
+program text, completion offers the regular list of keywords and visible declarations.
+Action entries show their parameters as originally declared; selecting one inserts
+the action name. Local names are shown inside their action.
+
+Hovering over or clicking a name in the editor opens a compact tooltip.
+Inflected forms resolve through the engine's declaration rules.
+It shows the symbol kind and declaration scope. Actions list every argument and
+arity; variables show whether they are local and where they are declared; records
+show fields; parameters show their action scope. Built-in actions show their purpose and
+argument count. Completion does not open inside strings or comments. F12 or “Редагування → Перейти до
+оголошення” finds the declaration under the cursor; ambiguous or unknown
+names are not guessed.
+
+“Редагування → Знайти” (`Ctrl+F`) opens case-insensitive forward/backward
+search with wrapping. “Редагування → Форматувати” (`Ctrl+Shift+I`) normalizes
+block indentation and spacing between tokens. It preserves name spelling,
+quoted text, comments, and periods, using four spaces per block level.
+Syntactically invalid text is not changed, and the engine checks that the
+formatted token sequence is unchanged. Formatting is one undoable edit and
+its result is discarded if the text changed while formatting was running.
+
+“Файл → Останні файли” keeps up to ten opened or saved paths across launches;
+the list can be cleared. Run executes the current editor text even if it is
+unsaved. If text changes during execution, the editor warns that the result
+belongs to the earlier version and checks the new text again. Stop still
+uses the instruction-level stop flag.
 
 Latin letters `A–Z` and `a–z` in identifiers are highlighted in dark yellow on light editor
 backgrounds and light yellow on dark ones to distinguish

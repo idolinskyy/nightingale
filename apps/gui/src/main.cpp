@@ -1,7 +1,9 @@
 #include <core/engine.hpp>
 
+#include "code_editor.hpp"
 #include "editor_settings.hpp"
 #include "line_highlighter.hpp"
+#include "recent_files.hpp"
 #include "run_program.hpp"
 #include "source_checker.hpp"
 
@@ -11,8 +13,10 @@
 #include <QFile>
 #include <QFileDialog>
 #include <QFont>
+#include <QFutureWatcher>
 #include <QKeySequence>
 #include <QLabel>
+#include <QLineEdit>
 #include <QListWidget>
 #include <QMainWindow>
 #include <QMenuBar>
@@ -21,6 +25,7 @@
 #include <QPlainTextEdit>
 #include <QSplitter>
 #include <QStatusBar>
+#include <QStyle>
 #include <QTextBlock>
 #include <QTimer>
 #include <QToolBar>
@@ -79,7 +84,7 @@ public:
     setWindowTitle(QStringLiteral("Соловей"));
     resize(980, 680);
 
-    editor_ = new QPlainTextEdit(this);
+    editor_ = new CodeEditor(this);
     output_ = new QPlainTextEdit(this);
     input_ = new QPlainTextEdit(this);
     errors_ = new QListWidget(this);
@@ -131,10 +136,19 @@ public:
 
     auto *fileMenu = menuBar()->addMenu(QStringLiteral("Файл"));
     fileMenu->addAction(openAction);
+    recentMenu_ = fileMenu->addMenu(QStringLiteral("Останні файли"));
+    updateRecentMenu();
     fileMenu->addAction(saveAction);
     fileMenu->addAction(saveAsAction);
     fileMenu->addSeparator();
     fileMenu->addAction(QStringLiteral("Вийти"), this, &QWidget::close);
+    auto *editMenu = menuBar()->addMenu(QStringLiteral("Редагування"));
+    auto *findAction = editMenu->addAction(QStringLiteral("Знайти"));
+    findAction->setShortcut(QKeySequence::Find);
+    auto *formatAction = editMenu->addAction(QStringLiteral("Форматувати"));
+    formatAction->setShortcut(QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_I));
+    auto *declarationAction = editMenu->addAction(QStringLiteral("Перейти до оголошення"));
+    declarationAction->setShortcut(QKeySequence(Qt::Key_F12));
     auto *runMenu = menuBar()->addMenu(QStringLiteral("Виконання"));
     runMenu->addAction(runAction_);
     runMenu->addAction(stopAction_);
@@ -146,6 +160,19 @@ public:
     toolbar->addAction(saveAction);
     toolbar->addAction(runAction_);
     toolbar->addAction(stopAction_);
+
+    searchBar_ = addToolBar(QStringLiteral("Пошук"));
+    searchBar_->setMovable(false);
+    searchInput_ = new QLineEdit(searchBar_);
+    searchInput_->setPlaceholderText(QStringLiteral("Знайти"));
+    searchBar_->addWidget(searchInput_);
+    auto *previousMatch = searchBar_->addAction(style()->standardIcon(QStyle::SP_ArrowUp),
+                                                QStringLiteral("Попередній збіг"));
+    auto *nextMatch = searchBar_->addAction(style()->standardIcon(QStyle::SP_ArrowDown),
+                                            QStringLiteral("Наступний збіг"));
+    auto *closeSearch = searchBar_->addAction(style()->standardIcon(QStyle::SP_DialogCloseButton),
+                                              QStringLiteral("Закрити пошук"));
+    searchBar_->hide();
 
     cursorLabel_ = new QLabel(QStringLiteral("Рядок 1, стовпець 1"), this);
     statusLabel_ = new QLabel(QStringLiteral("Готово"), this);
@@ -159,9 +186,29 @@ public:
     connect(saveAction, &QAction::triggered, this, [this] { saveFile(false); });
     connect(saveAsAction, &QAction::triggered, this, [this] { saveFile(true); });
     connect(settingsAction, &QAction::triggered, this, [this] { configureEditor(); });
+    connect(formatAction, &QAction::triggered, this, [this] { formatSource(); });
+    connect(findAction, &QAction::triggered, this, [this] {
+      searchBar_->show();
+      const QString selected = editor_->textCursor().selectedText();
+      if (!selected.isEmpty() && !selected.contains(QChar::ParagraphSeparator)) {
+        searchInput_->setText(selected);
+      }
+      searchInput_->setFocus();
+      searchInput_->selectAll();
+    });
+    connect(searchInput_, &QLineEdit::returnPressed, this, [this] { search(false); });
+    connect(previousMatch, &QAction::triggered, this, [this] { search(true); });
+    connect(nextMatch, &QAction::triggered, this, [this] { search(false); });
+    connect(closeSearch, &QAction::triggered, this, [this] {
+      searchBar_->hide();
+      editor_->setFocus();
+    });
+    connect(declarationAction, &QAction::triggered, this, [this] { goToDeclaration(); });
     connect(runAction_, &QAction::triggered, this, [this] { runProgram(); });
     connect(stopAction_, &QAction::triggered, this, [this] { stop_.store(true); });
     connect(editor_, &QPlainTextEdit::textChanged, this, [this] {
+      editor_->setDiagnostics({});
+      errors_->clear();
       if (!loading_) {
         dirty_ = true;
         updateTitle();
@@ -184,9 +231,15 @@ public:
       [this](const ngl::core::RunResult &result) {
         if (!running_) {
           showDiagnostics(result.diagnostics);
+          ngl::core::Engine engine;
+          editor_->setCompletionData(engine.keywords(), result.symbols,
+                                     editor_->toPlainText().toStdString());
         }
       },
       this);
+    ngl::core::Engine engine;
+    editor_->setCompletionData(engine.keywords(), {}, editor_->toPlainText().toStdString());
+    checker_->schedule();
     updateTitle();
     updateCursor();
   }
@@ -208,6 +261,86 @@ protected:
   }
 
 private:
+  void formatSource() {
+    const std::string source = editor_->toPlainText().toStdString();
+    const std::uint64_t revision = checker_->revision();
+    auto *watcher = new QFutureWatcher<ngl::core::FormatResult>(this);
+    connect(watcher, &QFutureWatcher<ngl::core::FormatResult>::finished, this,
+            [this, watcher, revision] {
+              ngl::core::FormatResult result;
+              try {
+                result = watcher->result();
+              } catch (...) {
+                result.status = ngl::core::RunStatus::Error;
+              }
+              watcher->deleteLater();
+              if (revision != checker_->revision()) {
+                return;
+              }
+              if (result.status != ngl::core::RunStatus::Ok) {
+                showDiagnostics(result.diagnostics);
+                statusLabel_->setText(QStringLiteral("Не вдалося відформатувати"));
+                return;
+              }
+              editor_->applyFormattedText(QString::fromStdString(result.text));
+              statusLabel_->setText(QStringLiteral("Відформатовано"));
+            });
+    watcher->setFuture(QtConcurrent::run([source] {
+      ngl::core::Engine engine;
+      return engine.format(source);
+    }));
+  }
+
+  void search(bool backward) {
+    if (!editor_->findText(searchInput_->text(), backward)) {
+      statusLabel_->setText(QStringLiteral("Збігів не знайдено"));
+    } else {
+      statusLabel_->setText(QStringLiteral("Знайдено"));
+    }
+  }
+
+  void goToDeclaration() {
+    const QTextCursor cursor = editor_->textCursor();
+    const int line = cursor.blockNumber() + 1;
+    const int column =
+      static_cast<int>(cursor.block().text().left(cursor.positionInBlock()).toUcs4().size()) + 1;
+    const std::string source = editor_->toPlainText().toStdString();
+    const std::uint64_t revision = checker_->revision();
+    auto *watcher = new QFutureWatcher<std::optional<ngl::core::Symbol>>(this);
+    connect(watcher, &QFutureWatcher<std::optional<ngl::core::Symbol>>::finished, this,
+            [this, watcher, revision] {
+              std::optional<ngl::core::Symbol> symbol;
+              bool failed = false;
+              try {
+                symbol = watcher->result();
+              } catch (...) {
+                failed = true;
+              }
+              watcher->deleteLater();
+              if (revision != checker_->revision()) {
+                return;
+              }
+              if (failed) {
+                statusLabel_->setText(QStringLiteral("Не вдалося знайти оголошення"));
+                return;
+              }
+              if (!symbol) {
+                statusLabel_->setText(QStringLiteral("Оголошення не знайдено"));
+                return;
+              }
+              QTextCursor target(editor_->document());
+              target.setPosition(editor_->sourcePosition(symbol->declaration.startLine,
+                                                         symbol->declaration.startColumn));
+              editor_->setTextCursor(target);
+              editor_->centerCursor();
+              editor_->setFocus();
+            });
+    watcher->setFuture(QtConcurrent::run([source, line, column] {
+      ngl::core::Engine engine;
+      return engine.declaration(source, line, column);
+    }));
+  }
+
   void configureEditor() {
     EditorSettingsDialog dialog(editor_->font(), this);
     if (dialog.exec() != QDialog::Accepted) {
@@ -266,6 +399,10 @@ private:
     if (path.isEmpty()) {
       return;
     }
+    openPath(path);
+  }
+
+  void openPath(const QString &path) {
     QFile file(path);
     if (!file.open(QIODevice::ReadOnly)) {
       QMessageBox::warning(this, QStringLiteral("Соловей"),
@@ -278,6 +415,7 @@ private:
     path_ = path;
     dirty_ = false;
     updateTitle();
+    rememberPath(path);
   }
 
   bool saveFile(bool saveAs) {
@@ -302,7 +440,40 @@ private:
     dirty_ = false;
     updateTitle();
     statusLabel_->setText(QStringLiteral("Збережено"));
+    rememberPath(path);
     return true;
+  }
+
+  void rememberPath(const QString &path) {
+    QSettings settings(QStringLiteral("Nightingale"), QStringLiteral("Nightingale"));
+    rememberRecentFile(settings, path);
+    QTimer::singleShot(0, this, [this] { updateRecentMenu(); });
+  }
+
+  void updateRecentMenu() {
+    recentMenu_->clear();
+    QSettings settings(QStringLiteral("Nightingale"), QStringLiteral("Nightingale"));
+    const QStringList files = loadRecentFiles(settings);
+    for (const QString &path : files) {
+      auto *action = recentMenu_->addAction(path);
+      connect(action, &QAction::triggered, this, [this, path] {
+        if (confirmDiscard()) {
+          openPath(path);
+        }
+      });
+    }
+    if (files.empty()) {
+      auto *empty = recentMenu_->addAction(QStringLiteral("Немає останніх файлів"));
+      empty->setEnabled(false);
+    } else {
+      recentMenu_->addSeparator();
+      auto *clear = recentMenu_->addAction(QStringLiteral("Очистити список"));
+      connect(clear, &QAction::triggered, this, [this] {
+        QSettings stored(QStringLiteral("Nightingale"), QStringLiteral("Nightingale"));
+        stored.remove(QStringLiteral("editor/recentFiles"));
+        QTimer::singleShot(0, this, [this] { updateRecentMenu(); });
+      });
+    }
   }
 
   void runProgram() {
@@ -366,7 +537,10 @@ private:
     running_ = false;
     runAction_->setEnabled(true);
     stopAction_->setEnabled(false);
-    showDiagnostics(diagnostics);
+    const bool changed = checker_->revision() != runningRevision_;
+    if (!changed) {
+      showDiagnostics(diagnostics);
+    }
     if (status == ngl::core::RunStatus::Stopped) {
       statusLabel_->setText(QStringLiteral("Зупинено"));
       output_->appendPlainText(QStringLiteral("Зупинено."));
@@ -375,12 +549,17 @@ private:
     } else {
       statusLabel_->setText(QStringLiteral("Готово"));
     }
-    if (checker_->revision() != runningRevision_) {
+    if (changed) {
+      QMessageBox::information(
+        this, QStringLiteral("Текст змінено"),
+        QStringLiteral(
+          "Текст змінився під час виконання. Результат стосується попередньої версії."));
       checker_->schedule();
     }
   }
 
   void showDiagnostics(const std::vector<ngl::core::Diagnostic> &diagnostics) {
+    editor_->setDiagnostics(diagnostics);
     errors_->clear();
     for (const auto &diagnostic : diagnostics) {
       auto *item =
@@ -401,16 +580,8 @@ private:
     if (!block.isValid()) {
       return;
     }
-    QTextCursor cursor(block);
-    const int maxColumn = qMax(0, static_cast<int>(block.length()) - 1);
-    int offset = column - 1;
-    if (offset < 0) {
-      offset = 0;
-    }
-    if (offset > maxColumn) {
-      offset = maxColumn;
-    }
-    cursor.movePosition(QTextCursor::Right, QTextCursor::MoveAnchor, offset);
+    QTextCursor cursor(editor_->document());
+    cursor.setPosition(editor_->sourcePosition(line, column));
     editor_->setTextCursor(cursor);
     editor_->centerCursor();
     editor_->setFocus();
@@ -422,7 +593,7 @@ private:
     }
   }
 
-  QPlainTextEdit *editor_ = nullptr;
+  CodeEditor *editor_ = nullptr;
   QPlainTextEdit *output_ = nullptr;
   QPlainTextEdit *input_ = nullptr;
   QListWidget *errors_ = nullptr;
@@ -431,6 +602,9 @@ private:
   QAction *runAction_ = nullptr;
   QAction *stopAction_ = nullptr;
   QTimer *timer_ = nullptr;
+  QToolBar *searchBar_ = nullptr;
+  QMenu *recentMenu_ = nullptr;
+  QLineEdit *searchInput_ = nullptr;
   LineHighlighter *highlighter_ = nullptr;
   SourceChecker *checker_ = nullptr;
   std::uint64_t runningRevision_ = 0;

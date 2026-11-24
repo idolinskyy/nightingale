@@ -445,7 +445,9 @@ LexResult lex(std::string_view source) {
   return result;
 }
 
-bool isHighlightWord(std::string_view word) {
+namespace {
+
+const std::unordered_map<std::string, int> &highlightWords() {
   static const std::unordered_map<std::string, int> words = [] {
     std::unordered_map<std::string, int> map;
     const char *entries[] = {
@@ -462,7 +464,21 @@ bool isHighlightWord(std::string_view word) {
     }
     return map;
   }();
-  return words.contains(lowerUtf8(word));
+  return words;
+}
+
+} // namespace
+
+bool isHighlightWord(std::string_view word) { return highlightWords().contains(lowerUtf8(word)); }
+
+std::vector<std::string> completionWords() {
+  std::vector<std::string> words;
+  for (const auto &[word, unused] : highlightWords()) {
+    (void)unused;
+    words.push_back(word);
+  }
+  words.push_back("прочитати файл");
+  return words;
 }
 
 } // namespace ngl::core

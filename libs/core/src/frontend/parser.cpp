@@ -57,6 +57,8 @@ private:
   bool allowIncomplete_ = false;
   bool incomplete_ = false;
   bool panic_ = false;
+  int actionScope_ = -1;
+  std::vector<int> symbolOwners_;
   ParseResult result_;
 
   [[nodiscard]] const Token &peek() const { return tokens_[current_]; }
@@ -162,6 +164,16 @@ private:
     return expr;
   }
 
+  void recordSymbol(const Token &token, SymbolKind kind) {
+    Symbol symbol;
+    symbol.name = token.text;
+    symbol.kind = kind;
+    symbol.declaration = SourceSpan{token.line, token.column, token.endLine, token.endColumn};
+    symbol.local = actionScope_ >= 0;
+    result_.symbols.push_back(std::move(symbol));
+    symbolOwners_.push_back(actionScope_);
+  }
+
   StmtPtr parseStatement() {
     const Token start = peek();
     const std::size_t begin = current_;
@@ -240,8 +252,14 @@ private:
       return nullptr;
     }
     const Token name = advance();
+    const std::size_t symbolIndex = result_.symbols.size();
+    recordSymbol(name, SymbolKind::Value);
     expect(TokenKind::Is);
     ExprPtr value = parseExpression();
+    if (value && value->kind == ExprKind::Record) {
+      result_.symbols[symbolIndex].kind = SymbolKind::Record;
+      result_.symbols[symbolIndex].members = value->fields;
+    }
     expect(TokenKind::Period);
     auto statement = std::make_unique<Stmt>();
     statement->kind = StmtKind::Let;
@@ -366,6 +384,7 @@ private:
       return nullptr;
     }
     const Token name = advance();
+    recordSymbol(name, SymbolKind::Value);
     expect(TokenKind::From);
     ExprPtr from = parseExpression();
     expect(TokenKind::To);
@@ -390,6 +409,10 @@ private:
       return nullptr;
     }
     const Token name = advance();
+    const std::size_t actionIndex = result_.symbols.size();
+    recordSymbol(name, SymbolKind::Action);
+    const int previousScope = actionScope_;
+    actionScope_ = static_cast<int>(actionIndex);
     auto statement = std::make_unique<Stmt>();
     statement->kind = StmtKind::Func;
     statement->line = start.line;
@@ -400,14 +423,18 @@ private:
       if (!isName()) {
         errorAt(peek(), "Очікувалося ім'я параметра.");
       } else {
-        statement->params.push_back(advance().text);
+        const Token param = advance();
+        statement->params.push_back(param.text);
+        recordSymbol(param, SymbolKind::Parameter);
         while (check(TokenKind::AndAlso) || check(TokenKind::Comma)) {
           advance();
           if (!isName()) {
             errorAt(peek(), "Очікувалося ім'я параметра.");
             break;
           }
-          statement->params.push_back(advance().text);
+          const Token nextParam = advance();
+          statement->params.push_back(nextParam.text);
+          recordSymbol(nextParam, SymbolKind::Parameter);
         }
       }
     }
@@ -417,6 +444,16 @@ private:
     statement->thenBody = parseBlock();
     expect(TokenKind::EndBlock);
     expect(TokenKind::Period);
+    result_.symbols[actionIndex].parameters = statement->params;
+    result_.symbols[actionIndex].arity = statement->params.size();
+    const Token &end = current_ > 0 ? tokens_[current_ - 1] : start;
+    const SourceSpan scope{start.line, start.column, end.endLine, end.endColumn};
+    for (std::size_t index = 0; index < result_.symbols.size(); ++index) {
+      if (symbolOwners_[index] == static_cast<int>(actionIndex)) {
+        result_.symbols[index].scope = scope;
+      }
+    }
+    actionScope_ = previousScope;
     return statement;
   }
 

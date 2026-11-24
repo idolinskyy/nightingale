@@ -7,6 +7,8 @@
 #include <QSyntaxHighlighter>
 #include <QTextCharFormat>
 
+inline constexpr int nonCodeFormatProperty = QTextFormat::UserProperty + 1;
+
 class LineHighlighter : public QSyntaxHighlighter {
 public:
   explicit LineHighlighter(QTextDocument *document, const QColor &background = QColor(Qt::white))
@@ -14,8 +16,10 @@ public:
     keyword_.setForeground(QColor(29, 78, 216));
     keyword_.setFontWeight(QFont::Bold);
     string_.setForeground(QColor(4, 120, 87));
+    string_.setProperty(nonCodeFormatProperty, true);
     comment_.setForeground(QColor(107, 114, 128));
     comment_.setFontItalic(true);
+    comment_.setProperty(nonCodeFormatProperty, true);
     number_.setForeground(QColor(194, 65, 12));
     latin_.setForeground(background.lightness() < 128 ? QColor(255, 210, 90) : QColor(136, 88, 0));
   }

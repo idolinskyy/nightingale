@@ -1275,10 +1275,12 @@ CompileResult compileSource(std::string_view source,
     CompileResult result;
     result.incomplete = true;
     result.diagnostics = parsed.diagnostics;
+    result.symbols = parsed.symbols;
     return result;
   }
   Compiler compiler(previousFunctions, previousGlobals, previousFieldSymbols, echo);
   CompileResult result = compiler.compile(parsed.program);
+  result.symbols = parsed.symbols;
   result.diagnostics.insert(result.diagnostics.end(), parsed.diagnostics.begin(),
                             parsed.diagnostics.end());
   std::stable_sort(result.diagnostics.begin(), result.diagnostics.end(),

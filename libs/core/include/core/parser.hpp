@@ -11,6 +11,7 @@ namespace ngl::core {
 struct ParseResult {
   ProgramAst program;
   std::vector<Diagnostic> diagnostics;
+  std::vector<Symbol> symbols;
   bool incomplete = false;
 };
 

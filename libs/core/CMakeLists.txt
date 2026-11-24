@@ -1,5 +1,6 @@
 add_library(core_lib
     src/frontend/lexer.cpp
+    src/frontend/format.cpp
     src/frontend/names.cpp
     src/frontend/parser.cpp
     src/bytecode/compiler.cpp

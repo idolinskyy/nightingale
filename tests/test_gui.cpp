@@ -1,5 +1,7 @@
+#include "../apps/gui/src/code_editor.hpp"
 #include "../apps/gui/src/editor_settings.hpp"
 #include "../apps/gui/src/line_highlighter.hpp"
+#include "../apps/gui/src/recent_files.hpp"
 #include "../apps/gui/src/run_program.hpp"
 #include "../apps/gui/src/source_checker.hpp"
 
@@ -99,6 +101,324 @@ TEST_CASE("Highlighter follows string escape rules", "[gui]") {
     requireColorAt(document, static_cast<int>(text.indexOf(QStringLiteral("коментар"))),
                    QColor(107, 114, 128));
   }
+}
+
+TEST_CASE("Code editor underlines source spans using Unicode code point columns", "[gui]") {
+  qputenv("QT_QPA_PLATFORM", "offscreen");
+  int argc = 1;
+  char applicationName[] = "editor-test";
+  char *argv[] = {applicationName, nullptr};
+  QApplication application(argc, argv);
+  CodeEditor editor;
+  editor.setPlainText(QStringLiteral("🙂abc\nрядок"));
+  const ngl::core::Diagnostic diagnostic{"помилка", 1, 2, {1, 2, 1, 4}};
+  editor.setDiagnostics({diagnostic});
+  REQUIRE(editor.extraSelections().size() == 1);
+  REQUIRE(editor.extraSelections().front().cursor.selectedText() == QStringLiteral("ab"));
+  REQUIRE(editor.extraSelections().front().format.underlineStyle() ==
+          QTextCharFormat::WaveUnderline);
+  REQUIRE(editor.sourcePosition(2, 3) == 8);
+  editor.setDiagnostics({});
+  REQUIRE(editor.extraSelections().empty());
+  REQUIRE(editor.findChild<QWidget *>(QStringLiteral("lineNumberArea")) != nullptr);
+  const int initialWidth = editor.lineNumberAreaWidth();
+  editor.setPlainText(QStringLiteral("1\n2\n3\n4\n5\n6\n7\n8\n9\n10"));
+  REQUIRE(editor.lineNumberAreaWidth() > initialWidth);
+}
+
+TEST_CASE("Line number gutter draws visible numbers and follows font size", "[gui]") {
+  qputenv("QT_QPA_PLATFORM", "offscreen");
+  int argc = 1;
+  char applicationName[] = "gutter-test";
+  char *argv[] = {applicationName, nullptr};
+  QApplication application(argc, argv);
+  CodeEditor editor;
+  editor.resize(480, 240);
+  editor.setPlainText(QStringLiteral("один\nдва\nтри\nчотири"));
+  editor.show();
+  QCoreApplication::processEvents();
+  auto *gutter = editor.findChild<QWidget *>(QStringLiteral("lineNumberArea"));
+  REQUIRE(gutter != nullptr);
+  REQUIRE(gutter->width() == editor.lineNumberAreaWidth());
+  const QImage image = gutter->grab().toImage();
+  REQUIRE_FALSE(image.isNull());
+  const QColor background = image.pixelColor(0, 0);
+  bool hasInk = false;
+  for (int row = 0; row < image.height() && !hasInk; ++row) {
+    for (int column = 0; column < image.width(); ++column) {
+      if (image.pixelColor(column, row) != background) {
+        hasInk = true;
+        break;
+      }
+    }
+  }
+  REQUIRE(hasInk);
+  const int width = editor.lineNumberAreaWidth();
+  QFont larger = editor.font();
+  larger.setPointSize(24);
+  editor.setFont(larger);
+  QCoreApplication::processEvents();
+  REQUIRE(editor.lineNumberAreaWidth() > width);
+  REQUIRE(gutter->width() == editor.lineNumberAreaWidth());
+}
+
+TEST_CASE("Editor completion uses engine declarations and preserves action parameters", "[gui]") {
+  qputenv("QT_QPA_PLATFORM", "offscreen");
+  int argc = 1;
+  char applicationName[] = "completion-test";
+  char *argv[] = {applicationName, nullptr};
+  QApplication application(argc, argv);
+  const std::string source = "нехай глобальне це 1.\n"
+                             "дія площа з шириною та висотою дає\n"
+                             "  нехай local це ширину.\n"
+                             "  повернути local.\n"
+                             "кінець.\n"
+                             "написати глобальне.\n";
+  ngl::core::Engine engine;
+  const auto analyzed = engine.check(source);
+  REQUIRE(analyzed.status == ngl::core::RunStatus::Ok);
+  CodeEditor editor;
+  editor.setPlainText(QString::fromStdString(source));
+  QTextCursor cursor(editor.document());
+  cursor.setPosition(editor.sourcePosition(4, 10));
+  editor.setTextCursor(cursor);
+  editor.setCompletionData(engine.keywords(), analyzed.symbols);
+  auto *model = editor.findChild<QStandardItemModel *>(QStringLiteral("completionModel"));
+  REQUIRE(model != nullptr);
+  QStringList labels;
+  for (int row = 0; row < model->rowCount(); ++row) {
+    labels.push_back(model->item(row)->text());
+  }
+  REQUIRE(labels.contains(QStringLiteral("нехай")));
+  REQUIRE(labels.contains(QStringLiteral("площа з шириною та висотою")));
+  REQUIRE(labels.contains(QStringLiteral("шириною")));
+  REQUIRE(labels.contains(QStringLiteral("local")));
+  QStringList sorted = labels;
+  sorted.sort();
+  REQUIRE(labels == sorted);
+  cursor.setPosition(editor.sourcePosition(6, 10));
+  editor.setTextCursor(cursor);
+  editor.updateCompletionModel();
+  labels.clear();
+  for (int row = 0; row < model->rowCount(); ++row) {
+    labels.push_back(model->item(row)->text());
+  }
+  REQUIRE(labels.contains(QStringLiteral("глобальне")));
+  REQUIRE_FALSE(labels.contains(QStringLiteral("шириною")));
+  REQUIRE_FALSE(labels.contains(QStringLiteral("local")));
+  editor.insertPlainText(QStringLiteral("x"));
+  labels.clear();
+  for (int row = 0; row < model->rowCount(); ++row) {
+    labels.push_back(model->item(row)->text());
+  }
+  REQUIRE(labels.contains(QStringLiteral("нехай")));
+  REQUIRE_FALSE(labels.contains(QStringLiteral("глобальне")));
+  REQUIRE_FALSE(labels.contains(QStringLiteral("площа з шириною та висотою")));
+}
+
+TEST_CASE("Text hover data provides rich action record and built-in details", "[gui]") {
+  qputenv("QT_QPA_PLATFORM", "offscreen");
+  int argc = 1;
+  char applicationName[] = "completion-details-test";
+  char *argv[] = {applicationName, nullptr};
+  QApplication application(argc, argv);
+
+  ngl::core::Engine engine;
+  const QString source = QStringLiteral("дія площа з шириною та висотою дає повернути 0. кінець.\n"
+                                        "нехай точка це запис з x 1 та y 2.\n");
+  const auto analyzed = engine.check(source.toStdString());
+  REQUIRE(analyzed.status == ngl::core::RunStatus::Ok);
+
+  CodeEditor editor;
+  editor.setPlainText(source);
+  editor.moveCursor(QTextCursor::End);
+  editor.setCompletionData(engine.keywords(), analyzed.symbols, source.toStdString());
+
+  auto *model = editor.findChild<QStandardItemModel *>(QStringLiteral("completionModel"));
+  auto *completer = editor.findChild<QCompleter *>();
+  REQUIRE(model != nullptr);
+  REQUIRE(completer != nullptr);
+  REQUIRE(completer->popup() != nullptr);
+
+  const QString action = editor.detailedTooltipText(QStringLiteral("площа"));
+  const QString record = editor.detailedTooltipText(QStringLiteral("точка"));
+  const QString builtin = editor.detailedTooltipText(QStringLiteral("остача"));
+  REQUIRE(action.contains(QStringLiteral("Дія")));
+  REQUIRE(action.contains(QStringLiteral("Аргументів: 2")));
+  REQUIRE(action.contains(QStringLiteral("шириною · висотою")));
+  REQUIRE(record.contains(QStringLiteral("Запис")));
+  REQUIRE(record.contains(QStringLiteral("x · y")));
+  REQUIRE(builtin.contains(QStringLiteral("Вбудована дія")));
+  REQUIRE(builtin.contains(QStringLiteral("Аргументів: 2")));
+
+  const QString inflectedSource = QStringLiteral("нехай ціна це 10.\nнаписати ціну.\n");
+  const auto inflected = engine.check(inflectedSource.toStdString());
+  editor.setPlainText(inflectedSource);
+  editor.setCompletionData(engine.keywords(), inflected.symbols, inflectedSource.toStdString());
+  const QString inflectedTooltip = editor.detailedTooltipText(QStringLiteral("ціну"), 2, 12);
+  REQUIRE(inflectedTooltip.contains(QStringLiteral("ціна")));
+  REQUIRE(inflectedTooltip.contains(QStringLiteral("Змінна")));
+}
+
+TEST_CASE("Completion popup wheel scrolls editor instead of blocking text", "[gui]") {
+  qputenv("QT_QPA_PLATFORM", "offscreen");
+  int argc = 1;
+  char applicationName[] = "completion-wheel-test";
+  char *argv[] = {applicationName, nullptr};
+  QApplication application(argc, argv);
+
+  CodeEditor editor;
+  QString lines;
+  for (int index = 1; index <= 100; ++index) {
+    lines += QStringLiteral("написати %1.\n").arg(index);
+  }
+  editor.setPlainText(lines);
+  editor.setCompletionData({"нехай", "написати"}, {});
+  auto *completer = editor.findChild<QCompleter *>();
+  REQUIRE(completer != nullptr);
+  completer->setCompletionPrefix(QString());
+  completer->complete(editor.cursorRect());
+  application.processEvents();
+  REQUIRE(completer->popup()->isVisible());
+
+  QScrollBar *scrollBar = editor.verticalScrollBar();
+  scrollBar->setValue(0);
+  QWheelEvent wheel(QPointF(10, 10), QPointF(10, 10), QPoint(), QPoint(0, -120), Qt::NoButton,
+                    Qt::NoModifier, Qt::NoScrollPhase, false);
+  application.sendEvent(completer->popup(), &wheel);
+  application.processEvents();
+  REQUIRE(scrollBar->value() > 0);
+}
+
+TEST_CASE("Completion inserts action names without replacing the preceding word", "[gui]") {
+  qputenv("QT_QPA_PLATFORM", "offscreen");
+  int argc = 1;
+  char applicationName[] = "completion-test";
+  char *argv[] = {applicationName, nullptr};
+  QApplication application(argc, argv);
+  CodeEditor editor;
+  editor.setPlainText(QStringLiteral("написати "));
+  QTextCursor cursor = editor.textCursor();
+  cursor.movePosition(QTextCursor::End);
+  editor.setTextCursor(cursor);
+  ngl::core::Symbol action;
+  action.kind = ngl::core::SymbolKind::Action;
+  action.name = "площа";
+  action.parameters = {"шириною", "висотою"};
+  editor.setCompletionData({}, {action});
+  auto *model = editor.findChild<QStandardItemModel *>(QStringLiteral("completionModel"));
+  auto *completer = editor.findChild<QCompleter *>();
+  REQUIRE(model != nullptr);
+  REQUIRE(completer != nullptr);
+  REQUIRE(model->rowCount() == 1);
+  REQUIRE(QMetaObject::invokeMethod(completer, "activated", Qt::DirectConnection,
+                                    Q_ARG(QModelIndex, model->index(0, 0))));
+  REQUIRE(editor.toPlainText() == QStringLiteral("написати площа"));
+}
+
+TEST_CASE("Completion opens after a code space but not inside strings or comments", "[gui]") {
+  qputenv("QT_QPA_PLATFORM", "offscreen");
+  int argc = 1;
+  char applicationName[] = "completion-test";
+  char *argv[] = {applicationName, nullptr};
+  QApplication application(argc, argv);
+  CodeEditor editor;
+  LineHighlighter highlighter(editor.document());
+  editor.setCompletionData({"нехай", "написати"}, {});
+  editor.show();
+  editor.setFocus();
+  editor.setPlainText(QStringLiteral("написати"));
+  QTextCursor cursor = editor.textCursor();
+  cursor.movePosition(QTextCursor::End);
+  editor.setTextCursor(cursor);
+  highlighter.rehighlight();
+  QKeyEvent codeSpace(QEvent::KeyPress, Qt::Key_Space, Qt::NoModifier, QStringLiteral(" "));
+  QApplication::sendEvent(&editor, &codeSpace);
+  auto *completer = editor.findChild<QCompleter *>();
+  REQUIRE(completer != nullptr);
+  REQUIRE(completer->popup()->isVisible());
+  REQUIRE(completer->popup()->width() >= 220);
+  completer->popup()->hide();
+
+  editor.setPlainText(QStringLiteral("написати «слово»."));
+  cursor = editor.textCursor();
+  cursor.setPosition(static_cast<int>(editor.toPlainText().indexOf(QStringLiteral("»"))));
+  editor.setTextCursor(cursor);
+  highlighter.rehighlight();
+  QKeyEvent stringSpace(QEvent::KeyPress, Qt::Key_Space, Qt::NoModifier, QStringLiteral(" "));
+  QApplication::sendEvent(&editor, &stringSpace);
+  REQUIRE_FALSE(completer->popup()->isVisible());
+
+  editor.setPlainText(QStringLiteral("// коментар"));
+  cursor = editor.textCursor();
+  cursor.movePosition(QTextCursor::End);
+  editor.setTextCursor(cursor);
+  highlighter.rehighlight();
+  QKeyEvent commentSpace(QEvent::KeyPress, Qt::Key_Space, Qt::NoModifier, QStringLiteral(" "));
+  QApplication::sendEvent(&editor, &commentSpace);
+  REQUIRE_FALSE(completer->popup()->isVisible());
+}
+
+TEST_CASE("Editor search moves in both directions and wraps", "[gui]") {
+  qputenv("QT_QPA_PLATFORM", "offscreen");
+  int argc = 1;
+  char applicationName[] = "search-test";
+  char *argv[] = {applicationName, nullptr};
+  QApplication application(argc, argv);
+  CodeEditor editor;
+  editor.setPlainText(QStringLiteral("перше слово\nдруге СЛОВО"));
+  QTextCursor cursor = editor.textCursor();
+  cursor.movePosition(QTextCursor::Start);
+  editor.setTextCursor(cursor);
+  REQUIRE(editor.findText(QStringLiteral("слово")));
+  REQUIRE(editor.textCursor().selectionStart() == 6);
+  REQUIRE(editor.findText(QStringLiteral("слово")));
+  REQUIRE(editor.textCursor().selectionStart() == 18);
+  REQUIRE(editor.findText(QStringLiteral("слово")));
+  REQUIRE(editor.textCursor().selectionStart() == 6);
+  REQUIRE(editor.findText(QStringLiteral("слово"), true));
+  REQUIRE(editor.textCursor().selectionStart() == 18);
+  const int position = editor.textCursor().position();
+  REQUIRE_FALSE(editor.findText(QStringLiteral("відсутнє")));
+  REQUIRE(editor.textCursor().position() == position);
+  REQUIRE_FALSE(editor.findText(QString()));
+}
+
+TEST_CASE("Applying formatted text is one undoable edit", "[gui]") {
+  qputenv("QT_QPA_PLATFORM", "offscreen");
+  int argc = 1;
+  char applicationName[] = "format-test";
+  char *argv[] = {applicationName, nullptr};
+  QApplication application(argc, argv);
+  CodeEditor editor;
+  editor.setPlainText(QStringLiteral("нехай   x це 1."));
+  editor.applyFormattedText(QStringLiteral("нехай x це 1."));
+  REQUIRE(editor.toPlainText() == QStringLiteral("нехай x це 1."));
+  REQUIRE(editor.document()->isUndoAvailable());
+  editor.undo();
+  REQUIRE(editor.toPlainText() == QStringLiteral("нехай   x це 1."));
+}
+
+TEST_CASE("Recent files persist in recency order without duplicates", "[gui]") {
+  QTemporaryDir directory;
+  REQUIRE(directory.isValid());
+  const QString path = directory.filePath(QStringLiteral("settings.ini"));
+  {
+    QSettings settings(path, QSettings::IniFormat);
+    for (int index = 0; index < 12; ++index) {
+      rememberRecentFile(settings,
+                         directory.filePath(QString::number(index) + QStringLiteral(".слв")));
+    }
+    rememberRecentFile(settings, directory.filePath(QStringLiteral("5.слв")));
+    settings.sync();
+    REQUIRE(settings.status() == QSettings::NoError);
+  }
+  QSettings restored(path, QSettings::IniFormat);
+  const QStringList files = loadRecentFiles(restored);
+  REQUIRE(files.size() == 10);
+  REQUIRE(files.front() == directory.filePath(QStringLiteral("5.слв")));
+  REQUIRE(files.count(directory.filePath(QStringLiteral("5.слв"))) == 1);
+  REQUIRE_FALSE(files.contains(directory.filePath(QStringLiteral("0.слв"))));
 }
 
 TEST_CASE("Highlighter distinguishes builtins and contextual list words", "[gui]") {

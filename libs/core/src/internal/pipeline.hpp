@@ -15,6 +15,7 @@ struct CompileResult {
   bool ok = false;
   bool incomplete = false;
   std::vector<Diagnostic> diagnostics;
+  std::vector<Symbol> symbols;
   CompiledProgram program;
 };
 

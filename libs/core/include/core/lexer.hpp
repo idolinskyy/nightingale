@@ -16,5 +16,6 @@ struct LexResult {
 
 [[nodiscard]] LexResult lex(std::string_view source);
 [[nodiscard]] bool isHighlightWord(std::string_view word);
+[[nodiscard]] std::vector<std::string> completionWords();
 
 } // namespace ngl::core
