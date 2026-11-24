@@ -1,0 +1,411 @@
+#include "core/lexer.hpp"
+
+#include "internal/unicode.hpp"
+
+#include <optional>
+#include <stdexcept>
+#include <unordered_map>
+#include <utility>
+
+namespace ngl::core {
+namespace {
+
+struct Cursor {
+  std::u32string text;
+  std::size_t index = 0;
+  int line = 1;
+  int column = 1;
+};
+
+[[nodiscard]] bool isWordPart(char32_t codePoint) {
+  return isLetter(codePoint) || isDigit(codePoint) || isApostrophe(codePoint) || codePoint == U'-';
+}
+
+void advance(Cursor &cursor) {
+  if (cursor.index >= cursor.text.size()) {
+    return;
+  }
+  if (cursor.text[cursor.index] == U'\n') {
+    ++cursor.line;
+    cursor.column = 1;
+  } else {
+    ++cursor.column;
+  }
+  ++cursor.index;
+}
+
+[[nodiscard]] char32_t peek(const Cursor &cursor, std::size_t offset = 0) {
+  const std::size_t index = cursor.index + offset;
+  if (index >= cursor.text.size()) {
+    return 0;
+  }
+  return cursor.text[index];
+}
+
+void skipSpaceAndComments(Cursor &cursor, std::vector<Diagnostic> &diagnostics) {
+  while (cursor.index < cursor.text.size()) {
+    const char32_t current = peek(cursor);
+    if (current == U' ' || current == U'\t' || current == U'\r' || current == U'\n') {
+      if (current == U'\r' && peek(cursor, 1) == U'\n') {
+        advance(cursor);
+      }
+      advance(cursor);
+      continue;
+    }
+    if (current == U'/' && peek(cursor, 1) == U'/') {
+      while (cursor.index < cursor.text.size() && peek(cursor) != U'\n') {
+        advance(cursor);
+      }
+      continue;
+    }
+    break;
+  }
+  (void)diagnostics;
+}
+
+[[nodiscard]] const std::unordered_map<std::u32string, TokenKind> &keywords() {
+  static const std::unordered_map<std::u32string, TokenKind> table = [] {
+    std::unordered_map<std::u32string, TokenKind> map;
+    const std::pair<const char *, TokenKind> entries[] = {
+      {"нехай", TokenKind::Let},      {"це", TokenKind::Is},
+      {"якщо", TokenKind::If},        {"тоді", TokenKind::Then},
+      {"інакше", TokenKind::Else},    {"кінець", TokenKind::EndBlock},
+      {"поки", TokenKind::While},     {"для", TokenKind::For},
+      {"кожного", TokenKind::Each},   {"від", TokenKind::From},
+      {"до", TokenKind::To},          {"дія", TokenKind::Action},
+      {"з", TokenKind::With},         {"та", TokenKind::AndAlso},
+      {"дає", TokenKind::Gives},      {"повернути", TokenKind::Return},
+      {"написати", TokenKind::Print}, {"список", TokenKind::List},
+      {"так", TokenKind::True},       {"ні", TokenKind::False},
+      {"і", TokenKind::And},          {"або", TokenKind::Or},
+      {"не", TokenKind::Not},         {"додати", TokenKind::Add},
+      {"відняти", TokenKind::Sub},    {"дорівнює", TokenKind::Equal},
+    };
+    for (const auto &[word, kind] : entries) {
+      bool ok = true;
+      map.emplace(lowerCopy(decodeUtf8(word, ok)), kind);
+    }
+    return map;
+  }();
+  return table;
+}
+
+[[nodiscard]] bool isGreaterWord(const std::u32string &word) {
+  return word == U"більша" || word == U"більший" || word == U"більше";
+}
+
+[[nodiscard]] bool isLessWord(const std::u32string &word) {
+  return word == U"менша" || word == U"менший" || word == U"менше";
+}
+
+[[nodiscard]] bool isComparatorTail(const std::u32string &word) {
+  return word == U"за" || word == U"ніж";
+}
+
+struct Mark {
+  std::size_t index = 0;
+  int line = 1;
+  int column = 1;
+};
+
+[[nodiscard]] Mark markOf(const Cursor &cursor) {
+  return Mark{cursor.index, cursor.line, cursor.column};
+}
+
+void rewind(Cursor &cursor, Mark mark) {
+  cursor.index = mark.index;
+  cursor.line = mark.line;
+  cursor.column = mark.column;
+}
+
+[[nodiscard]] std::u32string scanWord(Cursor &cursor) {
+  std::u32string word;
+  if (cursor.index < cursor.text.size() && isApostrophe(peek(cursor)) &&
+      isLetter(peek(cursor, 1))) {
+    word.push_back(U'\'');
+    advance(cursor);
+  }
+  while (cursor.index < cursor.text.size() && isWordPart(peek(cursor))) {
+    char32_t codePoint = peek(cursor);
+    if (isApostrophe(codePoint)) {
+      codePoint = U'\'';
+    }
+    if (codePoint == U'-' && (word.empty() || !isLetter(peek(cursor, 1)))) {
+      break;
+    }
+    word.push_back(codePoint);
+    advance(cursor);
+  }
+  return word;
+}
+
+[[nodiscard]] std::optional<std::u32string> lookaheadWord(Cursor &cursor) {
+  const Mark mark = markOf(cursor);
+  std::vector<Diagnostic> ignored;
+  skipSpaceAndComments(cursor, ignored);
+  if (cursor.index >= cursor.text.size() ||
+      !(isLetter(peek(cursor)) || isApostrophe(peek(cursor)))) {
+    rewind(cursor, mark);
+    return std::nullopt;
+  }
+  std::u32string word = lowerCopy(scanWord(cursor));
+  rewind(cursor, mark);
+  return word;
+}
+
+void consumeWord(Cursor &cursor) {
+  std::vector<Diagnostic> ignored;
+  skipSpaceAndComments(cursor, ignored);
+  (void)scanWord(cursor);
+}
+
+Token make(TokenKind kind, std::string text, int line, int column, double number = 0) {
+  Token token;
+  token.kind = kind;
+  token.text = std::move(text);
+  token.number = number;
+  token.line = line;
+  token.column = column;
+  return token;
+}
+
+void scanNumber(Cursor &cursor, std::vector<Token> &tokens) {
+  const int line = cursor.line;
+  const int column = cursor.column;
+  std::string lexeme;
+  while (isDigit(peek(cursor))) {
+    lexeme.push_back(static_cast<char>(peek(cursor)));
+    advance(cursor);
+  }
+  if (peek(cursor) == U'.' && isDigit(peek(cursor, 1))) {
+    lexeme.push_back('.');
+    advance(cursor);
+    while (isDigit(peek(cursor))) {
+      lexeme.push_back(static_cast<char>(peek(cursor)));
+      advance(cursor);
+    }
+  }
+  try {
+    tokens.push_back(make(TokenKind::Number, lexeme, line, column, std::stod(lexeme)));
+  } catch (const std::exception &) {
+    tokens.push_back(make(TokenKind::Number, lexeme, line, column, 0));
+  }
+}
+
+void scanString(Cursor &cursor, std::vector<Token> &tokens, std::vector<Diagnostic> &diagnostics,
+                char32_t quote) {
+  const int line = cursor.line;
+  const int column = cursor.column;
+  advance(cursor);
+  std::u32string value;
+  bool closed = false;
+  while (cursor.index < cursor.text.size()) {
+    const char32_t current = peek(cursor);
+    if (current == U'\n') {
+      break;
+    }
+    if (current == quote) {
+      advance(cursor);
+      closed = true;
+      break;
+    }
+    value.push_back(current);
+    advance(cursor);
+  }
+  if (!closed) {
+    diagnostics.push_back(Diagnostic{"Незакритий рядок.", line, column});
+  }
+  tokens.push_back(make(TokenKind::String, toUtf8(value), line, column));
+}
+
+void scanIdentifier(Cursor &cursor, std::vector<Token> &tokens) {
+  const int line = cursor.line;
+  const int column = cursor.column;
+  const std::u32string raw = scanWord(cursor);
+  const std::u32string folded = lowerCopy(raw);
+  const std::string text = toUtf8(raw);
+
+  auto emitPair = [&](TokenKind kind) {
+    consumeWord(cursor);
+    tokens.push_back(make(kind, text, line, column));
+  };
+
+  if (const auto next = lookaheadWord(cursor)) {
+    if (folded == U"помножити" && *next == U"на") {
+      emitPair(TokenKind::Mul);
+      return;
+    }
+    if (folded == U"поділити" && *next == U"на") {
+      emitPair(TokenKind::Div);
+      return;
+    }
+    if (folded == U"не" && *next == U"дорівнює") {
+      emitPair(TokenKind::NotEqual);
+      return;
+    }
+    if (isGreaterWord(folded) && isComparatorTail(*next)) {
+      emitPair(TokenKind::Greater);
+      return;
+    }
+    if (isLessWord(folded) && isComparatorTail(*next)) {
+      emitPair(TokenKind::Less);
+      return;
+    }
+  }
+
+  if (const auto found = keywords().find(folded); found != keywords().end()) {
+    tokens.push_back(make(found->second, text, line, column));
+    return;
+  }
+  tokens.push_back(make(TokenKind::Identifier, text, line, column));
+}
+
+} // namespace
+
+std::string tokenName(TokenKind kind) {
+  switch (kind) {
+  case TokenKind::End:
+    return "кінець тексту";
+  case TokenKind::Identifier:
+    return "ім'я";
+  case TokenKind::Number:
+    return "число";
+  case TokenKind::String:
+    return "текст";
+  case TokenKind::Period:
+    return "«.»";
+  case TokenKind::Comma:
+    return "«,»";
+  case TokenKind::Let:
+    return "«нехай»";
+  case TokenKind::Is:
+    return "«це»";
+  case TokenKind::If:
+    return "«якщо»";
+  case TokenKind::Then:
+    return "«тоді»";
+  case TokenKind::Else:
+    return "«інакше»";
+  case TokenKind::EndBlock:
+    return "«кінець»";
+  case TokenKind::While:
+    return "«поки»";
+  case TokenKind::For:
+    return "«для»";
+  case TokenKind::Each:
+    return "«кожного»";
+  case TokenKind::From:
+    return "«від»";
+  case TokenKind::To:
+    return "«до»";
+  case TokenKind::Action:
+    return "«дія»";
+  case TokenKind::With:
+    return "«з»";
+  case TokenKind::AndAlso:
+    return "«та»";
+  case TokenKind::Gives:
+    return "«дає»";
+  case TokenKind::Return:
+    return "«повернути»";
+  case TokenKind::Print:
+    return "«написати»";
+  case TokenKind::List:
+    return "«список»";
+  case TokenKind::True:
+    return "«так»";
+  case TokenKind::False:
+    return "«ні»";
+  case TokenKind::And:
+    return "«і»";
+  case TokenKind::Or:
+    return "«або»";
+  case TokenKind::Not:
+    return "«не»";
+  case TokenKind::Add:
+    return "«додати»";
+  case TokenKind::Sub:
+    return "«відняти»";
+  case TokenKind::Mul:
+    return "«помножити на»";
+  case TokenKind::Div:
+    return "«поділити на»";
+  case TokenKind::Greater:
+    return "«більша за»";
+  case TokenKind::Less:
+    return "«менша за»";
+  case TokenKind::Equal:
+    return "«дорівнює»";
+  case TokenKind::NotEqual:
+    return "«не дорівнює»";
+  }
+  return "лексему";
+}
+
+LexResult lex(std::string_view source) {
+  LexResult result;
+  bool ok = true;
+  Cursor cursor;
+  cursor.text = decodeUtf8(source, ok);
+  if (!ok) {
+    result.diagnostics.push_back(Diagnostic{"Текст не є коректним UTF-8.", 1, 1});
+  }
+
+  while (cursor.index < cursor.text.size() && result.diagnostics.size() < 20) {
+    skipSpaceAndComments(cursor, result.diagnostics);
+    if (cursor.index >= cursor.text.size()) {
+      break;
+    }
+    const int line = cursor.line;
+    const int column = cursor.column;
+    const char32_t current = peek(cursor);
+    if (isDigit(current)) {
+      scanNumber(cursor, result.tokens);
+      continue;
+    }
+    if (current == U'«' || current == U'"') {
+      scanString(cursor, result.tokens, result.diagnostics, current == U'«' ? U'»' : U'"');
+      continue;
+    }
+    if (current == U'.') {
+      advance(cursor);
+      result.tokens.push_back(make(TokenKind::Period, ".", line, column));
+      continue;
+    }
+    if (current == U',') {
+      advance(cursor);
+      result.tokens.push_back(make(TokenKind::Comma, ",", line, column));
+      continue;
+    }
+    if (isLetter(current) || isApostrophe(current)) {
+      scanIdentifier(cursor, result.tokens);
+      continue;
+    }
+    result.diagnostics.push_back(Diagnostic{
+      "Неочікуваний символ «" + toUtf8(std::u32string(1, current)) + "».", line, column});
+    advance(cursor);
+  }
+
+  const Token end = make(TokenKind::End, "", cursor.line, cursor.column);
+  result.tokens.push_back(end);
+  return result;
+}
+
+bool isHighlightWord(std::string_view word) {
+  static const std::unordered_map<std::string, int> words = [] {
+    std::unordered_map<std::string, int> map;
+    const char *entries[] = {
+      "нехай",    "це",       "якщо",      "тоді",     "інакше", "кінець", "поки",    "для",
+      "кожного",  "від",      "до",        "дія",      "з",      "та",     "дає",     "повернути",
+      "написати", "список",   "так",       "ні",       "і",      "або",    "не",      "додати",
+      "відняти",  "дорівнює", "помножити", "поділити", "на",     "більша", "більший", "більше",
+      "менша",    "менший",   "менше",     "за",       "ніж"};
+    for (const char *entry : entries) {
+      map.emplace(lowerUtf8(entry), 1);
+    }
+    return map;
+  }();
+  return words.contains(lowerUtf8(word));
+}
+
+} // namespace ngl::core

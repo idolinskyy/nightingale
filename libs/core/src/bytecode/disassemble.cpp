@@ -1,0 +1,139 @@
+#include "internal/pipeline.hpp"
+
+#include <format>
+
+namespace ngl::core {
+namespace {
+
+[[nodiscard]] std::string_view opName(Op op) {
+  switch (op) {
+  case Op::Const:
+    return "CONST";
+  case Op::LoadLocal:
+    return "LOAD_LOCAL";
+  case Op::StoreLocal:
+    return "STORE_LOCAL";
+  case Op::LoadGlobal:
+    return "LOAD_GLOBAL";
+  case Op::StoreGlobal:
+    return "STORE_GLOBAL";
+  case Op::Add:
+    return "ADD";
+  case Op::Sub:
+    return "SUB";
+  case Op::Mul:
+    return "MUL";
+  case Op::Div:
+    return "DIV";
+  case Op::Not:
+    return "NOT";
+  case Op::Equal:
+    return "EQUAL";
+  case Op::NotEqual:
+    return "NOT_EQUAL";
+  case Op::Greater:
+    return "GREATER";
+  case Op::Less:
+    return "LESS";
+  case Op::Jump:
+    return "JUMP";
+  case Op::JumpIfFalse:
+    return "JUMP_IF_FALSE";
+  case Op::Call:
+    return "CALL";
+  case Op::CallNative:
+    return "CALL_NATIVE";
+  case Op::Return:
+    return "RETURN";
+  case Op::Print:
+    return "PRINT";
+  case Op::PrintNl:
+    return "PRINT_NL";
+  case Op::MakeList:
+    return "MAKE_LIST";
+  case Op::Pop:
+    return "POP";
+  case Op::Halt:
+    return "HALT";
+  }
+  return "OP";
+}
+
+[[nodiscard]] std::string showConstant(const Constant &constant) {
+  switch (constant.kind) {
+  case ConstKind::Empty:
+    return "порожнє";
+  case ConstKind::Bool:
+    return constant.flag ? "так" : "ні";
+  case ConstKind::Number:
+    return showNumber(constant.number);
+  case ConstKind::String:
+    return "«" + constant.text + "»";
+  }
+  return "";
+}
+
+[[nodiscard]] std::string operand(const CompiledProgram &program, const Chunk &chunk,
+                                  const Instruction &instruction) {
+  switch (instruction.op) {
+  case Op::Const:
+    if (instruction.a < chunk.constants.size()) {
+      return std::format("{}  {}", instruction.a, showConstant(chunk.constants[instruction.a]));
+    }
+    return std::to_string(instruction.a);
+  case Op::LoadLocal:
+  case Op::StoreLocal:
+    if (instruction.a < chunk.localNames.size() && !chunk.localNames[instruction.a].empty()) {
+      return std::format("{}  {}", instruction.a, chunk.localNames[instruction.a]);
+    }
+    return std::to_string(instruction.a);
+  case Op::LoadGlobal:
+  case Op::StoreGlobal:
+    if (instruction.a < program.globalNames.size()) {
+      return std::format("{}  {}", instruction.a, program.globalNames[instruction.a]);
+    }
+    return std::to_string(instruction.a);
+  case Op::Jump:
+  case Op::JumpIfFalse:
+  case Op::MakeList:
+    return std::to_string(instruction.a);
+  case Op::Call:
+    if (instruction.a < program.functions.size()) {
+      return std::format("{}  {}  argc {}", instruction.a, program.functions[instruction.a].name,
+                         instruction.b);
+    }
+    return std::format("{}  argc {}", instruction.a, instruction.b);
+  case Op::CallNative: {
+    const char *name = instruction.a == static_cast<std::uint32_t>(NativeId::Length) ? "довжина"
+                       : instruction.a == static_cast<std::uint32_t>(NativeId::Read) ? "прочитати"
+                                                                                     : "дія";
+    return std::format("{}  {}  argc {}", instruction.a, name, instruction.b);
+  }
+  default:
+    return "";
+  }
+}
+
+void writeChunk(std::string &out, const CompiledProgram &program, const Chunk &chunk,
+                const std::string &title) {
+  out += "== " + title + " ==\n";
+  for (std::size_t index = 0; index < chunk.code.size(); ++index) {
+    const Instruction &instruction = chunk.code[index];
+    out += std::format("{:04}  {:<14} {:<24} ; рядок {}\n", index, opName(instruction.op),
+                       operand(program, chunk, instruction), instruction.line);
+  }
+}
+
+} // namespace
+
+std::string disassemble(const CompiledProgram &program) {
+  std::string out;
+  writeChunk(out, program, program.main, "програма");
+  for (const CompiledFunction &function : program.functions) {
+    writeChunk(out, program, function.chunk,
+               "дія " + function.name + " (" + std::to_string(function.arity) + ")");
+  }
+  return out;
+}
+
+} // namespace ngl::core

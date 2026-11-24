@@ -1,0 +1,721 @@
+#include "internal/pipeline.hpp"
+
+#include "core/parser.hpp"
+#include "internal/names.hpp"
+#include "internal/unicode.hpp"
+
+#include <utility>
+
+namespace ngl::core {
+namespace {
+
+struct Local {
+  std::string name;
+  std::string key;
+  std::uint32_t slot = 0;
+};
+
+enum class BindingKind { Missing, Ambiguous, Local, Global, Function, Native };
+
+struct Binding {
+  BindingKind kind = BindingKind::Missing;
+  std::uint32_t index = 0;
+  int arity = 0;
+  std::string name;
+};
+
+class Compiler {
+public:
+  Compiler(const std::vector<CompiledFunction> *previousFunctions,
+           const std::vector<std::string> *previousGlobals, bool echo)
+      : echo_(echo) {
+    if (previousFunctions != nullptr) {
+      program_.functions = *previousFunctions;
+    }
+    if (previousGlobals != nullptr) {
+      program_.globalNames = *previousGlobals;
+    }
+    chunk_ = &program_.main;
+  }
+
+  CompileResult compile(const ProgramAst &ast) {
+    for (const auto &statement : ast.statements) {
+      if (statement && statement->kind == StmtKind::Func) {
+        hoist(*statement);
+      }
+    }
+    for (const auto &statement : ast.statements) {
+      if (statement) {
+        compileStmt(*statement, true);
+      }
+    }
+    emit(Op::Halt, 0, 0, 1, 1);
+    CompileResult result;
+    result.program = std::move(program_);
+    result.diagnostics = std::move(diagnostics_);
+    result.ok = result.diagnostics.empty();
+    return result;
+  }
+
+private:
+  CompiledProgram program_;
+  std::vector<Diagnostic> diagnostics_;
+  bool echo_ = false;
+  bool inFunction_ = false;
+  Chunk *chunk_ = nullptr;
+  std::vector<Local> locals_;
+  std::uint32_t localCount_ = 0;
+  int tempSerial_ = 0;
+
+  void fail(int line, int column, const std::string &message) {
+    if (diagnostics_.size() < 20) {
+      diagnostics_.push_back(Diagnostic{message, line, column});
+    }
+  }
+
+  std::uint32_t emit(Op op, std::uint32_t a, std::uint32_t b, int line, int column) {
+    Instruction instruction;
+    instruction.op = op;
+    instruction.a = a;
+    instruction.b = b;
+    instruction.line = line;
+    instruction.column = column;
+    chunk_->code.push_back(instruction);
+    return static_cast<std::uint32_t>(chunk_->code.size() - 1);
+  }
+
+  void patch(std::uint32_t ip) {
+    chunk_->code[ip].a = static_cast<std::uint32_t>(chunk_->code.size());
+  }
+
+  void rememberLocal(std::uint32_t slot, const std::string &name) {
+    if (chunk_->localNames.size() <= slot) {
+      chunk_->localNames.resize(static_cast<std::size_t>(slot) + 1);
+    }
+    chunk_->localNames[slot] = name;
+  }
+
+  [[nodiscard]] int findFunction(const std::string &key) const {
+    for (std::size_t index = 0; index < program_.functions.size(); ++index) {
+      if (program_.functions[index].key == key) {
+        return static_cast<int>(index);
+      }
+    }
+    return -1;
+  }
+
+  [[nodiscard]] bool isBuiltinKey(const std::string &key) const {
+    return key == lengthKey() || key == readKey();
+  }
+
+  [[nodiscard]] static std::string argumentWord(int count) {
+    const int mod10 = count % 10;
+    const int mod100 = count % 100;
+    if (mod10 == 1 && mod100 != 11) {
+      return "аргумент";
+    }
+    if (mod10 >= 2 && mod10 <= 4 && (mod100 < 12 || mod100 > 14)) {
+      return "аргументи";
+    }
+    return "аргументів";
+  }
+
+  void hoist(const Stmt &statement) {
+    if (statement.params.size() > 255) {
+      fail(statement.line, statement.column, "Забагато параметрів у дії «" + statement.name + "».");
+    }
+    std::vector<std::string> seen;
+    for (const std::string &param : statement.params) {
+      const std::string key = nounKey(param);
+      if (isBuiltinKey(key)) {
+        fail(statement.line, statement.column, "«" + param + "» є вбудованою назвою.");
+      }
+      for (const std::string &previous : seen) {
+        if (nounKey(previous) == key) {
+          fail(statement.line, statement.column, "Параметр «" + param + "» повторюється.");
+        }
+      }
+      seen.push_back(param);
+    }
+
+    const std::string key = nounKey(statement.name);
+    if (isBuiltinKey(key)) {
+      fail(statement.line, statement.column, "«" + statement.name + "» є вбудованою назвою.");
+      return;
+    }
+    for (const std::string &global : program_.globalNames) {
+      if (!global.empty() && global.front() != '$' && nounKey(global) == key) {
+        fail(statement.line, statement.column, "Назва «" + statement.name + "» уже є значенням.");
+        return;
+      }
+    }
+
+    const int existing = findFunction(key);
+    if (existing >= 0) {
+      CompiledFunction &function = program_.functions[static_cast<std::size_t>(existing)];
+      function.name = statement.name;
+      function.arity = static_cast<int>(statement.params.size());
+      function.chunk = {};
+      function.localCount = 0;
+      return;
+    }
+
+    CompiledFunction function;
+    function.name = statement.name;
+    function.key = key;
+    function.arity = static_cast<int>(statement.params.size());
+    program_.functions.push_back(std::move(function));
+  }
+
+  std::uint32_t declareTemp() {
+    const std::string name = "$межа" + std::to_string(tempSerial_);
+    ++tempSerial_;
+    if (inFunction_) {
+      Local local;
+      local.name = name;
+      local.key = name;
+      local.slot = localCount_;
+      locals_.push_back(local);
+      rememberLocal(localCount_, name);
+      const std::uint32_t slot = localCount_;
+      ++localCount_;
+      return slot;
+    }
+    program_.globalNames.push_back(name);
+    return static_cast<std::uint32_t>(program_.globalNames.size() - 1);
+  }
+
+  std::uint32_t declareName(const std::string &name, int line, int column) {
+    const std::string key = nounKey(name);
+    if (isBuiltinKey(key)) {
+      fail(line, column, "«" + name + "» є вбудованою назвою.");
+    }
+    if (findFunction(key) >= 0) {
+      fail(line, column, "Назва «" + name + "» уже є дією.");
+    }
+    if (inFunction_) {
+      for (const Local &local : locals_) {
+        if (local.key == key) {
+          return local.slot;
+        }
+      }
+      Local local;
+      local.name = name;
+      local.key = key;
+      local.slot = localCount_;
+      locals_.push_back(local);
+      rememberLocal(localCount_, name);
+      const std::uint32_t slot = localCount_;
+      ++localCount_;
+      return slot;
+    }
+    for (std::size_t index = 0; index < program_.globalNames.size(); ++index) {
+      const std::string &global = program_.globalNames[index];
+      if (!global.empty() && global.front() == '$') {
+        continue;
+      }
+      if (nounKey(global) == key) {
+        return static_cast<std::uint32_t>(index);
+      }
+    }
+    program_.globalNames.push_back(name);
+    return static_cast<std::uint32_t>(program_.globalNames.size() - 1);
+  }
+
+  [[nodiscard]] Binding lookup(const std::string &name) const {
+    const std::string folded = lowerUtf8(name);
+    const std::string key = nounKey(name);
+    auto matchesExact = [&](const std::string &candidate) {
+      return lowerUtf8(candidate) == folded;
+    };
+    auto matchesKey = [&](const std::string &candidate) { return nounKey(candidate) == key; };
+
+    if (inFunction_) {
+      const Local *exact = nullptr;
+      const Local *fuzzy = nullptr;
+      int fuzzyCount = 0;
+      for (const Local &local : locals_) {
+        if (matchesExact(local.name)) {
+          exact = &local;
+        } else if (matchesKey(local.name)) {
+          fuzzy = &local;
+          ++fuzzyCount;
+        }
+      }
+      if (exact != nullptr) {
+        return Binding{BindingKind::Local, exact->slot, 0, exact->name};
+      }
+      if (fuzzyCount > 1) {
+        return Binding{BindingKind::Ambiguous, 0, 0, name};
+      }
+      if (fuzzyCount == 1 && fuzzy != nullptr) {
+        return Binding{BindingKind::Local, fuzzy->slot, 0, fuzzy->name};
+      }
+    }
+
+    int globalExact = -1;
+    int globalFuzzy = -1;
+    int globalFuzzyCount = 0;
+    for (std::size_t index = 0; index < program_.globalNames.size(); ++index) {
+      const std::string &global = program_.globalNames[index];
+      if (!global.empty() && global.front() == '$') {
+        continue;
+      }
+      if (matchesExact(global)) {
+        globalExact = static_cast<int>(index);
+      } else if (matchesKey(global)) {
+        globalFuzzy = static_cast<int>(index);
+        ++globalFuzzyCount;
+      }
+    }
+    if (globalExact >= 0) {
+      return Binding{BindingKind::Global, static_cast<std::uint32_t>(globalExact), 0,
+                     program_.globalNames[static_cast<std::size_t>(globalExact)]};
+    }
+    if (globalFuzzyCount > 1) {
+      return Binding{BindingKind::Ambiguous, 0, 0, name};
+    }
+    if (globalFuzzyCount == 1) {
+      return Binding{BindingKind::Global, static_cast<std::uint32_t>(globalFuzzy), 0,
+                     program_.globalNames[static_cast<std::size_t>(globalFuzzy)]};
+    }
+
+    int functionExact = -1;
+    int functionFuzzy = -1;
+    int functionFuzzyCount = 0;
+    for (std::size_t index = 0; index < program_.functions.size(); ++index) {
+      const CompiledFunction &function = program_.functions[index];
+      if (matchesExact(function.name)) {
+        functionExact = static_cast<int>(index);
+      } else if (function.key == key) {
+        functionFuzzy = static_cast<int>(index);
+        ++functionFuzzyCount;
+      }
+    }
+    if (functionExact >= 0) {
+      const CompiledFunction &function =
+        program_.functions[static_cast<std::size_t>(functionExact)];
+      return Binding{BindingKind::Function, static_cast<std::uint32_t>(functionExact),
+                     function.arity, function.name};
+    }
+    if (functionFuzzyCount > 1) {
+      return Binding{BindingKind::Ambiguous, 0, 0, name};
+    }
+    if (functionFuzzyCount == 1) {
+      const CompiledFunction &function =
+        program_.functions[static_cast<std::size_t>(functionFuzzy)];
+      return Binding{BindingKind::Function, static_cast<std::uint32_t>(functionFuzzy),
+                     function.arity, function.name};
+    }
+
+    if (matchesExact("довжина") || key == lengthKey()) {
+      return Binding{BindingKind::Native, static_cast<std::uint32_t>(NativeId::Length), 1,
+                     "довжина"};
+    }
+    if (matchesExact("прочитати") || key == readKey()) {
+      return Binding{BindingKind::Native, static_cast<std::uint32_t>(NativeId::Read), 0,
+                     "прочитати"};
+    }
+    return Binding{};
+  }
+
+  std::uint32_t emitConst(Constant constant, int line, int column) {
+    const auto index = static_cast<std::uint32_t>(chunk_->constants.size());
+    chunk_->constants.push_back(std::move(constant));
+    return emit(Op::Const, index, 0, line, column);
+  }
+
+  void emitNumber(double number, int line, int column) {
+    Constant constant;
+    constant.kind = ConstKind::Number;
+    constant.number = number;
+    emitConst(std::move(constant), line, column);
+  }
+
+  void emitBool(bool flag, int line, int column) {
+    Constant constant;
+    constant.kind = ConstKind::Bool;
+    constant.flag = flag;
+    emitConst(std::move(constant), line, column);
+  }
+
+  void emitEmpty(int line, int column) { emitConst(Constant{}, line, column); }
+
+  void emitStore(const std::uint32_t slot, int line, int column) {
+    emit(inFunction_ ? Op::StoreLocal : Op::StoreGlobal, slot, 0, line, column);
+  }
+
+  void emitLoad(const Binding &binding, int line, int column) {
+    if (binding.kind == BindingKind::Local) {
+      emit(Op::LoadLocal, binding.index, 0, line, column);
+    } else {
+      emit(Op::LoadGlobal, binding.index, 0, line, column);
+    }
+  }
+
+  void compileStmt(const Stmt &statement, bool root) {
+    switch (statement.kind) {
+    case StmtKind::Let:
+      compileLet(statement);
+      break;
+    case StmtKind::Print:
+      compilePrint(statement);
+      break;
+    case StmtKind::Return:
+      compileReturn(statement);
+      break;
+    case StmtKind::If:
+      compileIf(statement);
+      break;
+    case StmtKind::While:
+      compileWhile(statement);
+      break;
+    case StmtKind::For:
+      compileFor(statement);
+      break;
+    case StmtKind::Func:
+      if (!root) {
+        fail(statement.line, statement.column, "Дію можна оголошувати лише на верхньому рівні.");
+        return;
+      }
+      compileFunc(statement);
+      break;
+    case StmtKind::ExprStmt:
+      compileExpr(statement.expr.get());
+      if (echo_) {
+        emit(Op::Print, 0, 0, statement.line, statement.column);
+        emit(Op::PrintNl, 0, 0, statement.line, statement.column);
+      } else {
+        emit(Op::Pop, 0, 0, statement.line, statement.column);
+      }
+      break;
+    }
+  }
+
+  void compileLet(const Stmt &statement) {
+    const std::uint32_t slot = declareName(statement.name, statement.line, statement.column);
+    compileExpr(statement.expr.get());
+    emitStore(slot, statement.line, statement.column);
+  }
+
+  void compilePrint(const Stmt &statement) {
+    if (statement.args.empty()) {
+      emit(Op::PrintNl, 0, 0, statement.line, statement.column);
+      return;
+    }
+    for (const auto &arg : statement.args) {
+      compileExpr(arg.get());
+      emit(Op::Print, 0, 0, statement.line, statement.column);
+    }
+    emit(Op::PrintNl, 0, 0, statement.line, statement.column);
+  }
+
+  void compileReturn(const Stmt &statement) {
+    if (!inFunction_) {
+      fail(statement.line, statement.column, "«повернути» можна вживати лише всередині дії.");
+    }
+    if (statement.expr) {
+      compileExpr(statement.expr.get());
+    } else {
+      emitEmpty(statement.line, statement.column);
+    }
+    emit(Op::Return, 0, 0, statement.line, statement.column);
+  }
+
+  void compileBlock(const std::vector<std::unique_ptr<Stmt>> &body) {
+    for (const auto &statement : body) {
+      if (statement) {
+        compileStmt(*statement, false);
+      }
+    }
+  }
+
+  void compileIf(const Stmt &statement) {
+    compileExpr(statement.expr.get());
+    const auto ifFalse = emit(Op::JumpIfFalse, 0, 0, statement.line, statement.column);
+    emit(Op::Pop, 0, 0, statement.line, statement.column);
+    compileBlock(statement.thenBody);
+    const auto end = emit(Op::Jump, 0, 0, statement.line, statement.column);
+    patch(ifFalse);
+    emit(Op::Pop, 0, 0, statement.line, statement.column);
+    compileBlock(statement.elseBody);
+    patch(end);
+  }
+
+  void compileWhile(const Stmt &statement) {
+    const auto start = static_cast<std::uint32_t>(chunk_->code.size());
+    compileExpr(statement.expr.get());
+    const auto ifFalse = emit(Op::JumpIfFalse, 0, 0, statement.line, statement.column);
+    emit(Op::Pop, 0, 0, statement.line, statement.column);
+    compileBlock(statement.thenBody);
+    emit(Op::Jump, start, 0, statement.line, statement.column);
+    patch(ifFalse);
+    emit(Op::Pop, 0, 0, statement.line, statement.column);
+  }
+
+  void compileFor(const Stmt &statement) {
+    const bool functionScope = inFunction_;
+    const std::uint32_t varSlot = declareName(statement.name, statement.line, statement.column);
+    const std::uint32_t endSlot = declareTemp();
+    compileExpr(statement.expr.get());
+    emit(functionScope ? Op::StoreLocal : Op::StoreGlobal, varSlot, 0, statement.line,
+         statement.column);
+    compileExpr(statement.expr2.get());
+    emit(functionScope ? Op::StoreLocal : Op::StoreGlobal, endSlot, 0, statement.line,
+         statement.column);
+
+    const auto start = static_cast<std::uint32_t>(chunk_->code.size());
+    emit(functionScope ? Op::LoadLocal : Op::LoadGlobal, varSlot, 0, statement.line,
+         statement.column);
+    emit(functionScope ? Op::LoadLocal : Op::LoadGlobal, endSlot, 0, statement.line,
+         statement.column);
+    emit(Op::Greater, 0, 0, statement.line, statement.column);
+    emit(Op::Not, 0, 0, statement.line, statement.column);
+    const auto ifFalse = emit(Op::JumpIfFalse, 0, 0, statement.line, statement.column);
+    emit(Op::Pop, 0, 0, statement.line, statement.column);
+    compileBlock(statement.thenBody);
+    emit(functionScope ? Op::LoadLocal : Op::LoadGlobal, varSlot, 0, statement.line,
+         statement.column);
+    emitNumber(1, statement.line, statement.column);
+    emit(Op::Add, 0, 0, statement.line, statement.column);
+    emit(functionScope ? Op::StoreLocal : Op::StoreGlobal, varSlot, 0, statement.line,
+         statement.column);
+    emit(Op::Jump, start, 0, statement.line, statement.column);
+    patch(ifFalse);
+    emit(Op::Pop, 0, 0, statement.line, statement.column);
+  }
+
+  void compileFunc(const Stmt &statement) {
+    const int index = findFunction(nounKey(statement.name));
+    if (index < 0) {
+      return;
+    }
+    inFunction_ = true;
+    locals_.clear();
+    localCount_ = 0;
+    chunk_ = &program_.functions[static_cast<std::size_t>(index)].chunk;
+    chunk_->code.clear();
+    chunk_->constants.clear();
+    chunk_->localNames.clear();
+    for (const std::string &param : statement.params) {
+      declareName(param, statement.line, statement.column);
+    }
+    compileBlock(statement.thenBody);
+    emitEmpty(statement.line, statement.column);
+    emit(Op::Return, 0, 0, statement.line, statement.column);
+    program_.functions[static_cast<std::size_t>(index)].localCount = localCount_;
+    program_.functions[static_cast<std::size_t>(index)].arity =
+      static_cast<int>(statement.params.size());
+    inFunction_ = false;
+    locals_.clear();
+    localCount_ = 0;
+    chunk_ = &program_.main;
+  }
+
+  void compileExpr(const Expr *expr) {
+    if (expr == nullptr) {
+      emitEmpty(1, 1);
+      return;
+    }
+    switch (expr->kind) {
+    case ExprKind::Number: {
+      Constant constant;
+      constant.kind = ConstKind::Number;
+      constant.number = expr->number;
+      emitConst(std::move(constant), expr->line, expr->column);
+      break;
+    }
+    case ExprKind::String: {
+      Constant constant;
+      constant.kind = ConstKind::String;
+      constant.text = expr->text;
+      emitConst(std::move(constant), expr->line, expr->column);
+      break;
+    }
+    case ExprKind::Bool:
+      emitBool(expr->flag, expr->line, expr->column);
+      break;
+    case ExprKind::Name:
+      compileName(*expr);
+      break;
+    case ExprKind::Unary:
+      compileExpr(expr->kids.empty() ? nullptr : expr->kids.front().get());
+      emit(Op::Not, 0, 0, expr->line, expr->column);
+      break;
+    case ExprKind::Binary:
+      compileBinary(*expr);
+      break;
+    case ExprKind::Call:
+      compileCall(*expr);
+      break;
+    case ExprKind::List:
+      for (const auto &kid : expr->kids) {
+        compileExpr(kid.get());
+      }
+      emit(Op::MakeList, static_cast<std::uint32_t>(expr->kids.size()), 0, expr->line,
+           expr->column);
+      break;
+    }
+  }
+
+  void compileName(const Expr &expr) {
+    const Binding binding = lookup(expr.text);
+    if (binding.kind == BindingKind::Ambiguous) {
+      fail(expr.line, expr.column, "Неоднозначне ім'я «" + expr.text + "».");
+      emitEmpty(expr.line, expr.column);
+      return;
+    }
+    if (binding.kind == BindingKind::Missing) {
+      fail(expr.line, expr.column, "Невідоме ім'я «" + expr.text + "».");
+      emitEmpty(expr.line, expr.column);
+      return;
+    }
+    if (binding.kind == BindingKind::Function || binding.kind == BindingKind::Native) {
+      if (binding.arity != 0) {
+        fail(expr.line, expr.column, "«" + binding.name + "» потребує аргументи.");
+        emitEmpty(expr.line, expr.column);
+        return;
+      }
+      const Op op = binding.kind == BindingKind::Function ? Op::Call : Op::CallNative;
+      emit(op, binding.index, 0, expr.line, expr.column);
+      return;
+    }
+    emitLoad(binding, expr.line, expr.column);
+  }
+
+  void compileCall(const Expr &expr) {
+    for (const auto &arg : expr.kids) {
+      compileExpr(arg.get());
+    }
+    const Binding binding = lookup(expr.text);
+    const int argc = static_cast<int>(expr.kids.size());
+    if (binding.kind == BindingKind::Ambiguous) {
+      fail(expr.line, expr.column, "Неоднозначне ім'я «" + expr.text + "».");
+      return;
+    }
+    if (binding.kind == BindingKind::Missing) {
+      fail(expr.line, expr.column, "Невідоме ім'я «" + expr.text + "».");
+      return;
+    }
+    if (binding.kind != BindingKind::Function && binding.kind != BindingKind::Native) {
+      fail(expr.line, expr.column, "«" + expr.text + "» не є дією.");
+      return;
+    }
+    if (binding.arity != argc) {
+      fail(expr.line, expr.column,
+           "Дія «" + binding.name + "» очікує " + std::to_string(binding.arity) + " " +
+             argumentWord(binding.arity) + ", а отримала " + std::to_string(argc) + ".");
+      return;
+    }
+    const Op op = binding.kind == BindingKind::Function ? Op::Call : Op::CallNative;
+    emit(op, binding.index, static_cast<std::uint32_t>(argc), expr.line, expr.column);
+  }
+
+  void compileBinary(const Expr &expr) {
+    if (expr.kids.size() < 2) {
+      emitEmpty(expr.line, expr.column);
+      return;
+    }
+    if (expr.binary == BinaryOp::And) {
+      compileAnd(expr);
+      return;
+    }
+    if (expr.binary == BinaryOp::Or) {
+      compileOr(expr);
+      return;
+    }
+    compileExpr(expr.kids[0].get());
+    compileExpr(expr.kids[1].get());
+    Op op = Op::Add;
+    switch (expr.binary) {
+    case BinaryOp::Add:
+      op = Op::Add;
+      break;
+    case BinaryOp::Sub:
+      op = Op::Sub;
+      break;
+    case BinaryOp::Mul:
+      op = Op::Mul;
+      break;
+    case BinaryOp::Div:
+      op = Op::Div;
+      break;
+    case BinaryOp::Equal:
+      op = Op::Equal;
+      break;
+    case BinaryOp::NotEqual:
+      op = Op::NotEqual;
+      break;
+    case BinaryOp::Greater:
+      op = Op::Greater;
+      break;
+    case BinaryOp::Less:
+      op = Op::Less;
+      break;
+    case BinaryOp::And:
+    case BinaryOp::Or:
+      break;
+    }
+    emit(op, 0, 0, expr.line, expr.column);
+  }
+
+  void compileAnd(const Expr &expr) {
+    compileExpr(expr.kids[0].get());
+    const auto ifFalse = emit(Op::JumpIfFalse, 0, 0, expr.line, expr.column);
+    emit(Op::Pop, 0, 0, expr.line, expr.column);
+    compileExpr(expr.kids[1].get());
+    const auto alsoFalse = emit(Op::JumpIfFalse, 0, 0, expr.line, expr.column);
+    emit(Op::Pop, 0, 0, expr.line, expr.column);
+    emitBool(true, expr.line, expr.column);
+    const auto end = emit(Op::Jump, 0, 0, expr.line, expr.column);
+    patch(ifFalse);
+    patch(alsoFalse);
+    emit(Op::Pop, 0, 0, expr.line, expr.column);
+    emitBool(false, expr.line, expr.column);
+    patch(end);
+  }
+
+  void compileOr(const Expr &expr) {
+    compileExpr(expr.kids[0].get());
+    const auto ifFalse = emit(Op::JumpIfFalse, 0, 0, expr.line, expr.column);
+    emit(Op::Pop, 0, 0, expr.line, expr.column);
+    emitBool(true, expr.line, expr.column);
+    const auto end = emit(Op::Jump, 0, 0, expr.line, expr.column);
+    patch(ifFalse);
+    emit(Op::Pop, 0, 0, expr.line, expr.column);
+    compileExpr(expr.kids[1].get());
+    const auto rhsFalse = emit(Op::JumpIfFalse, 0, 0, expr.line, expr.column);
+    emit(Op::Pop, 0, 0, expr.line, expr.column);
+    emitBool(true, expr.line, expr.column);
+    const auto endRight = emit(Op::Jump, 0, 0, expr.line, expr.column);
+    patch(rhsFalse);
+    emit(Op::Pop, 0, 0, expr.line, expr.column);
+    emitBool(false, expr.line, expr.column);
+    patch(end);
+    patch(endRight);
+  }
+};
+
+} // namespace
+
+CompileResult compileSource(std::string_view source,
+                            const std::vector<CompiledFunction> *previousFunctions,
+                            const std::vector<std::string> *previousGlobals, bool echo,
+                            bool allowIncomplete) {
+  const ParseResult parsed = parse(source, allowIncomplete);
+  if (parsed.incomplete) {
+    CompileResult result;
+    result.incomplete = true;
+    result.diagnostics = parsed.diagnostics;
+    return result;
+  }
+  if (!parsed.diagnostics.empty()) {
+    CompileResult result;
+    result.diagnostics = parsed.diagnostics;
+    return result;
+  }
+  Compiler compiler(previousFunctions, previousGlobals, echo);
+  return compiler.compile(parsed.program);
+}
+
+} // namespace ngl::core

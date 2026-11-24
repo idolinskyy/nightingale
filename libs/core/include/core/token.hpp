@@ -1,0 +1,57 @@
+#pragma once
+
+#include <string>
+
+namespace ngl::core {
+
+enum class TokenKind {
+  End,
+  Identifier,
+  Number,
+  String,
+  Period,
+  Comma,
+  Let,
+  Is,
+  If,
+  Then,
+  Else,
+  EndBlock,
+  While,
+  For,
+  Each,
+  From,
+  To,
+  Action,
+  With,
+  AndAlso,
+  Gives,
+  Return,
+  Print,
+  List,
+  True,
+  False,
+  And,
+  Or,
+  Not,
+  Add,
+  Sub,
+  Mul,
+  Div,
+  Greater,
+  Less,
+  Equal,
+  NotEqual,
+};
+
+struct Token {
+  TokenKind kind = TokenKind::End;
+  std::string text;
+  double number = 0;
+  int line = 1;
+  int column = 1;
+};
+
+[[nodiscard]] std::string tokenName(TokenKind kind);
+
+} // namespace ngl::core

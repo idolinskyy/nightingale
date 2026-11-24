@@ -1,0 +1,482 @@
+#include "internal/pipeline.hpp"
+
+#include "internal/unicode.hpp"
+
+#include <iostream>
+#include <utility>
+
+namespace ngl::core {
+namespace {
+
+[[nodiscard]] std::string showValue(const Value &value) {
+  switch (value.kind) {
+  case ValueKind::Empty:
+    return "порожнє";
+  case ValueKind::Bool:
+    return value.flag ? "так" : "ні";
+  case ValueKind::Number:
+    return showNumber(value.number);
+  case ValueKind::String:
+    return value.text;
+  case ValueKind::List: {
+    std::string text = "[";
+    if (value.list) {
+      for (std::size_t index = 0; index < value.list->size(); ++index) {
+        if (index != 0) {
+          text += ", ";
+        }
+        text += showValue((*value.list)[index]);
+      }
+    }
+    text += "]";
+    return text;
+  }
+  }
+  return "порожнє";
+}
+
+[[nodiscard]] bool sameValue(const Value &left, const Value &right) {
+  if (left.kind != right.kind) {
+    return false;
+  }
+  switch (left.kind) {
+  case ValueKind::Empty:
+    return true;
+  case ValueKind::Bool:
+    return left.flag == right.flag;
+  case ValueKind::Number:
+    return left.number == right.number;
+  case ValueKind::String:
+    return left.text == right.text;
+  case ValueKind::List: {
+    if (!left.list || !right.list) {
+      return left.list == right.list;
+    }
+    if (left.list->size() != right.list->size()) {
+      return false;
+    }
+    for (std::size_t index = 0; index < left.list->size(); ++index) {
+      if (!sameValue((*left.list)[index], (*right.list)[index])) {
+        return false;
+      }
+    }
+    return true;
+  }
+  }
+  return false;
+}
+
+[[nodiscard]] bool truthy(const Value &value) {
+  switch (value.kind) {
+  case ValueKind::Empty:
+    return false;
+  case ValueKind::Bool:
+    return value.flag;
+  case ValueKind::Number:
+    return std::isfinite(value.number) && value.number != 0;
+  case ValueKind::String:
+    return !value.text.empty();
+  case ValueKind::List:
+    return value.list && !value.list->empty();
+  }
+  return false;
+}
+
+struct Frame {
+  const Chunk *chunk = nullptr;
+  std::size_t ip = 0;
+  std::vector<Value> locals;
+};
+
+class Machine {
+public:
+  Machine(const CompiledProgram &program, std::vector<Value> &globals, std::ostream &output,
+          std::istream *input, const std::atomic<bool> *stop)
+      : program_(program), globals_(globals), output_(output),
+        input_(input != nullptr ? input : &std::cin), stop_(stop) {}
+
+  ExecResult run() {
+    Frame main;
+    main.chunk = &program_.main;
+    frames_.push_back(std::move(main));
+    while (result_.status == RunStatus::Ok && !frames_.empty()) {
+      if (stop_ != nullptr && stop_->load(std::memory_order_relaxed)) {
+        result_.status = RunStatus::Stopped;
+        break;
+      }
+      Frame &frame = frames_.back();
+      if (frame.ip >= frame.chunk->code.size()) {
+        frames_.pop_back();
+        if (!frames_.empty()) {
+          stack_.push_back(Value{});
+        }
+        continue;
+      }
+      const Instruction instruction = frame.chunk->code[frame.ip];
+      ++frame.ip;
+      const Chunk *chunk = frame.chunk;
+      execute(instruction, *chunk);
+    }
+    return result_;
+  }
+
+private:
+  const CompiledProgram &program_;
+  std::vector<Value> &globals_;
+  std::ostream &output_;
+  std::istream *input_ = nullptr;
+  const std::atomic<bool> *stop_ = nullptr;
+  std::vector<Frame> frames_;
+  std::vector<Value> stack_;
+  ExecResult result_;
+
+  void fail(const Instruction &instruction, const std::string &message) {
+    if (result_.status != RunStatus::Ok) {
+      return;
+    }
+    result_.status = RunStatus::Error;
+    result_.diagnostics.push_back(Diagnostic{message, instruction.line, instruction.column});
+  }
+
+  Value pop(const Instruction &instruction) {
+    if (result_.status != RunStatus::Ok) {
+      return {};
+    }
+    if (stack_.empty()) {
+      fail(instruction, "Внутрішня помилка виконання.");
+      return {};
+    }
+    Value value = std::move(stack_.back());
+    stack_.pop_back();
+    return value;
+  }
+
+  void push(Value value) { stack_.push_back(std::move(value)); }
+
+  [[nodiscard]] bool asNumber(const Instruction &instruction, const Value &value, double &number) {
+    if (value.kind != ValueKind::Number || !std::isfinite(value.number)) {
+      fail(instruction, "Очікувалося число, а є «" + typeName(value.kind) + "».");
+      return false;
+    }
+    number = value.number;
+    return true;
+  }
+
+  void execute(const Instruction &instruction, const Chunk &chunk) {
+    switch (instruction.op) {
+    case Op::Const: {
+      if (instruction.a >= chunk.constants.size()) {
+        fail(instruction, "Внутрішня помилка виконання.");
+        return;
+      }
+      const Constant &constant = chunk.constants[instruction.a];
+      Value value;
+      switch (constant.kind) {
+      case ConstKind::Empty:
+        break;
+      case ConstKind::Bool:
+        value.kind = ValueKind::Bool;
+        value.flag = constant.flag;
+        break;
+      case ConstKind::Number:
+        value.kind = ValueKind::Number;
+        value.number = constant.number;
+        break;
+      case ConstKind::String:
+        value.kind = ValueKind::String;
+        value.text = constant.text;
+        break;
+      }
+      push(std::move(value));
+      break;
+    }
+    case Op::LoadLocal:
+    case Op::StoreLocal:
+    case Op::LoadGlobal:
+    case Op::StoreGlobal:
+      access(instruction);
+      break;
+    case Op::Add:
+      add(instruction);
+      break;
+    case Op::Sub:
+    case Op::Mul:
+    case Op::Div:
+      arithmetic(instruction);
+      break;
+    case Op::Not: {
+      const Value value = pop(instruction);
+      Value result;
+      result.kind = ValueKind::Bool;
+      result.flag = !truthy(value);
+      push(std::move(result));
+      break;
+    }
+    case Op::Equal:
+    case Op::NotEqual:
+      compareEqual(instruction);
+      break;
+    case Op::Greater:
+    case Op::Less:
+      compareOrder(instruction);
+      break;
+    case Op::Jump:
+      frames_.back().ip = instruction.a;
+      break;
+    case Op::JumpIfFalse:
+      if (!truthy(stack_.empty() ? Value{} : stack_.back())) {
+        frames_.back().ip = instruction.a;
+      }
+      break;
+    case Op::Pop:
+      (void)pop(instruction);
+      break;
+    case Op::Print: {
+      const Value value = pop(instruction);
+      if (result_.status == RunStatus::Ok) {
+        output_ << showValue(value);
+      }
+      break;
+    }
+    case Op::PrintNl:
+      output_.put('\n');
+      output_.flush();
+      break;
+    case Op::MakeList:
+      makeList(instruction);
+      break;
+    case Op::Call:
+      call(instruction);
+      break;
+    case Op::CallNative:
+      callNative(instruction);
+      break;
+    case Op::Return:
+      returnFrom(instruction);
+      break;
+    case Op::Halt:
+      result_.status = RunStatus::Ok;
+      frames_.clear();
+      break;
+    }
+  }
+
+  void access(const Instruction &instruction) {
+    const bool local = instruction.op == Op::LoadLocal || instruction.op == Op::StoreLocal;
+    const bool store = instruction.op == Op::StoreLocal || instruction.op == Op::StoreGlobal;
+    if (local) {
+      if (frames_.empty() || instruction.a >= frames_.back().locals.size()) {
+        fail(instruction, "Внутрішня помилка виконання.");
+        return;
+      }
+      if (store) {
+        frames_.back().locals[instruction.a] = pop(instruction);
+      } else {
+        push(frames_.back().locals[instruction.a]);
+      }
+      return;
+    }
+    if (instruction.a >= globals_.size()) {
+      fail(instruction, "Внутрішня помилка виконання.");
+      return;
+    }
+    if (store) {
+      globals_[instruction.a] = pop(instruction);
+    } else {
+      push(globals_[instruction.a]);
+    }
+  }
+
+  void add(const Instruction &instruction) {
+    const Value right = pop(instruction);
+    const Value left = pop(instruction);
+    if (result_.status != RunStatus::Ok) {
+      return;
+    }
+    if (left.kind == ValueKind::Number && right.kind == ValueKind::Number) {
+      if (!std::isfinite(left.number) || !std::isfinite(right.number)) {
+        fail(instruction, "Очікувалося число.");
+        return;
+      }
+      Value result;
+      result.kind = ValueKind::Number;
+      result.number = left.number + right.number;
+      push(std::move(result));
+      return;
+    }
+    if (left.kind == ValueKind::String || right.kind == ValueKind::String) {
+      Value result;
+      result.kind = ValueKind::String;
+      result.text = showValue(left) + showValue(right);
+      push(std::move(result));
+      return;
+    }
+    fail(instruction,
+         "Не можна додати «" + typeName(left.kind) + "» і «" + typeName(right.kind) + "».");
+  }
+
+  void arithmetic(const Instruction &instruction) {
+    const Value right = pop(instruction);
+    const Value left = pop(instruction);
+    double lhs = 0;
+    double rhs = 0;
+    if (!asNumber(instruction, left, lhs) || !asNumber(instruction, right, rhs)) {
+      return;
+    }
+    if (instruction.op == Op::Div && rhs == 0) {
+      fail(instruction, "Ділення на нуль.");
+      return;
+    }
+    Value result;
+    result.kind = ValueKind::Number;
+    switch (instruction.op) {
+    case Op::Sub:
+      result.number = lhs - rhs;
+      break;
+    case Op::Mul:
+      result.number = lhs * rhs;
+      break;
+    case Op::Div:
+      result.number = lhs / rhs;
+      break;
+    default:
+      break;
+    }
+    if (!std::isfinite(result.number)) {
+      fail(instruction, "Результат обчислення не є числом.");
+      return;
+    }
+    push(std::move(result));
+  }
+
+  void compareEqual(const Instruction &instruction) {
+    const Value right = pop(instruction);
+    const Value left = pop(instruction);
+    Value result;
+    result.kind = ValueKind::Bool;
+    const bool equal = sameValue(left, right);
+    result.flag = instruction.op == Op::Equal ? equal : !equal;
+    push(std::move(result));
+  }
+
+  void compareOrder(const Instruction &instruction) {
+    const Value right = pop(instruction);
+    const Value left = pop(instruction);
+    double lhs = 0;
+    double rhs = 0;
+    if (!asNumber(instruction, left, lhs) || !asNumber(instruction, right, rhs)) {
+      return;
+    }
+    Value result;
+    result.kind = ValueKind::Bool;
+    result.flag = instruction.op == Op::Greater ? lhs > rhs : lhs < rhs;
+    push(std::move(result));
+  }
+
+  void makeList(const Instruction &instruction) {
+    if (stack_.size() < instruction.a) {
+      fail(instruction, "Внутрішня помилка виконання.");
+      return;
+    }
+    auto list = std::make_shared<std::vector<Value>>();
+    list->resize(instruction.a);
+    for (std::uint32_t index = instruction.a; index-- > 0;) {
+      (*list)[index] = pop(instruction);
+    }
+    Value value;
+    value.kind = ValueKind::List;
+    value.list = std::move(list);
+    push(std::move(value));
+  }
+
+  void call(const Instruction &instruction) {
+    if (instruction.a >= program_.functions.size()) {
+      fail(instruction, "Внутрішня помилка виконання.");
+      return;
+    }
+    if (frames_.size() >= 256) {
+      fail(instruction, "Забагато вкладених викликів.");
+      return;
+    }
+    const CompiledFunction &function = program_.functions[instruction.a];
+    if (static_cast<std::uint32_t>(function.arity) != instruction.b) {
+      fail(instruction, "Дія «" + function.name + "» отримала хибну кількість аргументів.");
+      return;
+    }
+    std::vector<Value> args(instruction.b);
+    for (std::uint32_t index = instruction.b; index-- > 0;) {
+      args[index] = pop(instruction);
+    }
+    Frame frame;
+    frame.chunk = &function.chunk;
+    frame.locals.assign(function.localCount, Value{});
+    for (std::uint32_t index = 0; index < instruction.b && index < frame.locals.size(); ++index) {
+      frame.locals[index] = std::move(args[index]);
+    }
+    frames_.push_back(std::move(frame));
+  }
+
+  void callNative(const Instruction &instruction) {
+    std::vector<Value> args(instruction.b);
+    for (std::uint32_t index = instruction.b; index-- > 0;) {
+      args[index] = pop(instruction);
+    }
+    if (instruction.a == static_cast<std::uint32_t>(NativeId::Length)) {
+      if (args.size() != 1) {
+        fail(instruction, "«довжина» очікує 1 аргумент.");
+        return;
+      }
+      Value result;
+      result.kind = ValueKind::Number;
+      if (args[0].kind == ValueKind::String) {
+        bool ok = true;
+        result.number = static_cast<double>(decodeUtf8(args[0].text, ok).size());
+      } else if (args[0].kind == ValueKind::List) {
+        result.number = args[0].list ? static_cast<double>(args[0].list->size()) : 0;
+      } else {
+        fail(instruction, "Довжина визначена для тексту і списку.");
+        return;
+      }
+      push(std::move(result));
+      return;
+    }
+    if (instruction.a == static_cast<std::uint32_t>(NativeId::Read)) {
+      if (!args.empty()) {
+        fail(instruction, "«прочитати» не приймає аргументів.");
+        return;
+      }
+      std::string line;
+      Value result;
+      result.kind = ValueKind::String;
+      if (input_ != nullptr && std::getline(*input_, line)) {
+        result.text = std::move(line);
+      }
+      push(std::move(result));
+      return;
+    }
+    fail(instruction, "Невідома вбудована дія.");
+  }
+
+  void returnFrom(const Instruction &instruction) {
+    Value value = pop(instruction);
+    if (frames_.empty()) {
+      return;
+    }
+    frames_.pop_back();
+    if (frames_.empty()) {
+      frames_.clear();
+      return;
+    }
+    push(std::move(value));
+  }
+};
+
+} // namespace
+
+ExecResult execute(const CompiledProgram &program, std::vector<Value> &globals,
+                   std::ostream &output, std::istream *input, const std::atomic<bool> *stop) {
+  Machine machine(program, globals, output, input, stop);
+  return machine.run();
+}
+
+} // namespace ngl::core

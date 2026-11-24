@@ -1,0 +1,657 @@
+#include "core/parser.hpp"
+
+#include "core/lexer.hpp"
+#include "internal/names.hpp"
+
+#include <cmath>
+#include <format>
+#include <utility>
+
+namespace ngl::core {
+namespace {
+
+using ExprPtr = std::unique_ptr<Expr>;
+using StmtPtr = std::unique_ptr<Stmt>;
+
+enum class Prec { None = 0, Or = 1, And = 2, Cmp = 3, Sum = 4, Product = 5 };
+
+[[nodiscard]] int precValue(Prec prec) { return static_cast<int>(prec); }
+
+class Parser {
+public:
+  Parser(std::vector<Token> tokens, bool allowIncomplete)
+      : tokens_(std::move(tokens)), allowIncomplete_(allowIncomplete) {}
+
+  ParseResult parse() {
+    while (!check(TokenKind::End) && !result_.incomplete && result_.diagnostics.size() < 20) {
+      if (check(TokenKind::Period)) {
+        advance();
+        continue;
+      }
+      StmtPtr statement = parseStatement();
+      if (statement) {
+        result_.program.statements.push_back(std::move(statement));
+      }
+      if (panic_) {
+        synchronize();
+      }
+      if (result_.incomplete) {
+        break;
+      }
+    }
+    result_.incomplete = result_.incomplete || incomplete_;
+    return std::move(result_);
+  }
+
+private:
+  std::vector<Token> tokens_;
+  std::size_t current_ = 0;
+  bool allowIncomplete_ = false;
+  bool incomplete_ = false;
+  bool panic_ = false;
+  ParseResult result_;
+
+  [[nodiscard]] const Token &peek() const { return tokens_[current_]; }
+
+  [[nodiscard]] bool check(TokenKind kind) const { return peek().kind == kind; }
+
+  const Token &advance() {
+    const Token &token = peek();
+    if (!check(TokenKind::End)) {
+      ++current_;
+    }
+    return token;
+  }
+
+  void noteEnd(const Token &token) {
+    if (token.kind == TokenKind::End && allowIncomplete_ && result_.diagnostics.empty()) {
+      incomplete_ = true;
+      result_.incomplete = true;
+    }
+  }
+
+  void errorAt(const Token &token, const std::string &message) {
+    noteEnd(token);
+    if (incomplete_ || panic_) {
+      return;
+    }
+    panic_ = true;
+    if (result_.diagnostics.size() < 20) {
+      result_.diagnostics.push_back(Diagnostic{message, token.line, token.column});
+    }
+  }
+
+  bool expect(TokenKind kind) {
+    if (check(kind)) {
+      advance();
+      return true;
+    }
+    errorAt(peek(), "Очікувалося " + tokenName(kind) + ", а є " + tokenName(peek().kind) + ".");
+    return false;
+  }
+
+  bool startsExpression() const {
+    switch (peek().kind) {
+    case TokenKind::Number:
+    case TokenKind::String:
+    case TokenKind::True:
+    case TokenKind::False:
+    case TokenKind::List:
+    case TokenKind::Identifier:
+    case TokenKind::Not:
+      return true;
+    default:
+      return false;
+    }
+  }
+
+  void synchronize() {
+    panic_ = false;
+    while (!check(TokenKind::End) && !check(TokenKind::Period) && !check(TokenKind::EndBlock)) {
+      advance();
+    }
+    if (check(TokenKind::Period)) {
+      advance();
+    }
+  }
+
+  [[nodiscard]] ExprPtr makeExpr(ExprKind kind, const Token &token) const {
+    auto expr = std::make_unique<Expr>();
+    expr->kind = kind;
+    expr->line = token.line;
+    expr->column = token.column;
+    expr->text = token.text;
+    expr->number = token.number;
+    return expr;
+  }
+
+  StmtPtr parseStatement() {
+    if (check(TokenKind::Let)) {
+      return parseLet();
+    }
+    if (check(TokenKind::Print)) {
+      return parsePrint();
+    }
+    if (check(TokenKind::Return)) {
+      return parseReturn();
+    }
+    if (check(TokenKind::If)) {
+      return parseIf();
+    }
+    if (check(TokenKind::While)) {
+      return parseWhile();
+    }
+    if (check(TokenKind::For)) {
+      return parseFor();
+    }
+    if (check(TokenKind::Action)) {
+      return parseAction();
+    }
+    if (!startsExpression()) {
+      errorAt(peek(), "Очікувалося речення, а є " + tokenName(peek().kind) + ".");
+      return nullptr;
+    }
+    const Token start = peek();
+    ExprPtr expr = parseExpression();
+    expect(TokenKind::Period);
+    auto statement = std::make_unique<Stmt>();
+    statement->kind = StmtKind::ExprStmt;
+    statement->line = start.line;
+    statement->column = start.column;
+    statement->expr = std::move(expr);
+    return statement;
+  }
+
+  StmtPtr parseLet() {
+    const Token start = advance();
+    if (!check(TokenKind::Identifier)) {
+      errorAt(peek(), "Очікувалося ім'я.");
+      return nullptr;
+    }
+    const Token name = advance();
+    expect(TokenKind::Is);
+    ExprPtr value = parseExpression();
+    expect(TokenKind::Period);
+    auto statement = std::make_unique<Stmt>();
+    statement->kind = StmtKind::Let;
+    statement->line = start.line;
+    statement->column = start.column;
+    statement->name = name.text;
+    statement->expr = std::move(value);
+    return statement;
+  }
+
+  StmtPtr parsePrint() {
+    const Token start = advance();
+    auto statement = std::make_unique<Stmt>();
+    statement->kind = StmtKind::Print;
+    statement->line = start.line;
+    statement->column = start.column;
+    if (!check(TokenKind::Period) && !check(TokenKind::End)) {
+      statement->args.push_back(parseExpression());
+      while (check(TokenKind::Comma)) {
+        advance();
+        statement->args.push_back(parseExpression());
+      }
+    }
+    expect(TokenKind::Period);
+    return statement;
+  }
+
+  StmtPtr parseReturn() {
+    const Token start = advance();
+    auto statement = std::make_unique<Stmt>();
+    statement->kind = StmtKind::Return;
+    statement->line = start.line;
+    statement->column = start.column;
+    if (!check(TokenKind::Period) && !check(TokenKind::End)) {
+      statement->expr = parseExpression();
+    }
+    expect(TokenKind::Period);
+    return statement;
+  }
+
+  std::vector<StmtPtr> parseBlock() {
+    std::vector<StmtPtr> body;
+    while (!check(TokenKind::End) && !check(TokenKind::EndBlock) && !check(TokenKind::Else) &&
+           !incomplete_) {
+      if (check(TokenKind::Period)) {
+        advance();
+        continue;
+      }
+      StmtPtr statement = parseStatement();
+      if (statement) {
+        body.push_back(std::move(statement));
+      }
+      if (panic_) {
+        synchronize();
+      }
+      if (incomplete_ || check(TokenKind::End)) {
+        break;
+      }
+    }
+    return body;
+  }
+
+  StmtPtr parseIf() {
+    const Token start = advance();
+    ExprPtr condition = parseExpression();
+    if (check(TokenKind::Comma)) {
+      advance();
+    }
+    expect(TokenKind::Then);
+    auto statement = std::make_unique<Stmt>();
+    statement->kind = StmtKind::If;
+    statement->line = start.line;
+    statement->column = start.column;
+    statement->expr = std::move(condition);
+    statement->thenBody = parseBlock();
+    if (check(TokenKind::Else)) {
+      advance();
+      statement->elseBody = parseBlock();
+    }
+    expect(TokenKind::EndBlock);
+    expect(TokenKind::Period);
+    return statement;
+  }
+
+  StmtPtr parseWhile() {
+    const Token start = advance();
+    ExprPtr condition = parseExpression();
+    auto statement = std::make_unique<Stmt>();
+    statement->kind = StmtKind::While;
+    statement->line = start.line;
+    statement->column = start.column;
+    statement->expr = std::move(condition);
+    statement->thenBody = parseBlock();
+    expect(TokenKind::EndBlock);
+    expect(TokenKind::Period);
+    return statement;
+  }
+
+  StmtPtr parseFor() {
+    const Token start = advance();
+    expect(TokenKind::Each);
+    if (!check(TokenKind::Identifier)) {
+      errorAt(peek(), "Очікувалося ім'я лічильника.");
+      return nullptr;
+    }
+    const Token name = advance();
+    expect(TokenKind::From);
+    ExprPtr from = parseExpression();
+    expect(TokenKind::To);
+    ExprPtr to = parseExpression();
+    auto statement = std::make_unique<Stmt>();
+    statement->kind = StmtKind::For;
+    statement->line = start.line;
+    statement->column = start.column;
+    statement->name = name.text;
+    statement->expr = std::move(from);
+    statement->expr2 = std::move(to);
+    statement->thenBody = parseBlock();
+    expect(TokenKind::EndBlock);
+    expect(TokenKind::Period);
+    return statement;
+  }
+
+  StmtPtr parseAction() {
+    const Token start = advance();
+    if (!check(TokenKind::Identifier)) {
+      errorAt(peek(), "Очікувалося ім'я дії.");
+      return nullptr;
+    }
+    const Token name = advance();
+    auto statement = std::make_unique<Stmt>();
+    statement->kind = StmtKind::Func;
+    statement->line = start.line;
+    statement->column = start.column;
+    statement->name = name.text;
+    if (check(TokenKind::With)) {
+      advance();
+      if (!check(TokenKind::Identifier)) {
+        errorAt(peek(), "Очікувалося ім'я параметра.");
+      } else {
+        statement->params.push_back(advance().text);
+        while (check(TokenKind::AndAlso) || check(TokenKind::Comma)) {
+          advance();
+          if (!check(TokenKind::Identifier)) {
+            errorAt(peek(), "Очікувалося ім'я параметра.");
+            break;
+          }
+          statement->params.push_back(advance().text);
+        }
+      }
+    }
+    if (check(TokenKind::Gives)) {
+      advance();
+    }
+    statement->thenBody = parseBlock();
+    expect(TokenKind::EndBlock);
+    expect(TokenKind::Period);
+    return statement;
+  }
+
+  ExprPtr parseExpression() { return parsePrecedence(Prec::Or); }
+
+  ExprPtr parsePrecedence(Prec minimum) {
+    ExprPtr left = parseUnary();
+    while (left && infixPrec(peek().kind) >= precValue(minimum)) {
+      const Token op = advance();
+      const Prec next = static_cast<Prec>(infixPrec(op.kind) + 1);
+      ExprPtr right = parsePrecedence(next);
+      auto binary = std::make_unique<Expr>();
+      binary->kind = ExprKind::Binary;
+      binary->binary = binaryOf(op.kind);
+      binary->line = op.line;
+      binary->column = op.column;
+      binary->text = op.text;
+      binary->kids.push_back(std::move(left));
+      binary->kids.push_back(std::move(right));
+      left = std::move(binary);
+    }
+    return left;
+  }
+
+  ExprPtr parseUnary() {
+    if (check(TokenKind::Not)) {
+      const Token token = advance();
+      ExprPtr rhs = parsePrecedence(Prec::Cmp);
+      auto expr = makeExpr(ExprKind::Unary, token);
+      expr->kids.push_back(std::move(rhs));
+      return expr;
+    }
+    return parsePrimary();
+  }
+
+  ExprPtr parsePrimary() {
+    if (check(TokenKind::Number)) {
+      return makeExpr(ExprKind::Number, advance());
+    }
+    if (check(TokenKind::String)) {
+      return makeExpr(ExprKind::String, advance());
+    }
+    if (check(TokenKind::True) || check(TokenKind::False)) {
+      const Token token = advance();
+      auto expr = makeExpr(ExprKind::Bool, token);
+      expr->flag = token.kind == TokenKind::True;
+      return expr;
+    }
+    if (check(TokenKind::List)) {
+      return parseList();
+    }
+    if (check(TokenKind::Identifier)) {
+      const Token name = advance();
+      if (check(TokenKind::With)) {
+        return parseCall(name);
+      }
+      if (nounKey(name.text) == lengthKey() && startsExpression()) {
+        auto call = makeExpr(ExprKind::Call, name);
+        call->text = name.text;
+        call->kids.push_back(parsePrecedence(static_cast<Prec>(precValue(Prec::Product) + 1)));
+        return call;
+      }
+      return makeExpr(ExprKind::Name, name);
+    }
+    errorAt(peek(), "Очікувався вираз, а є " + tokenName(peek().kind) + ".");
+    return nullptr;
+  }
+
+  ExprPtr parseList() {
+    const Token start = advance();
+    auto list = makeExpr(ExprKind::List, start);
+    if (!check(TokenKind::With)) {
+      return list;
+    }
+    advance();
+    if (!startsExpression()) {
+      errorAt(peek(), "Очікувався елемент списку.");
+      return list;
+    }
+    list->kids.push_back(parseExpression());
+    while (check(TokenKind::Comma) || check(TokenKind::AndAlso)) {
+      advance();
+      list->kids.push_back(parseExpression());
+    }
+    return list;
+  }
+
+  ExprPtr parseCall(const Token &name) {
+    advance();
+    auto call = makeExpr(ExprKind::Call, name);
+    call->text = name.text;
+    if (!startsExpression()) {
+      errorAt(peek(), "Очікувався аргумент дії «" + name.text + "».");
+      return call;
+    }
+    call->kids.push_back(parseExpression());
+    while (check(TokenKind::Comma) || check(TokenKind::AndAlso)) {
+      advance();
+      if (!startsExpression()) {
+        errorAt(peek(), "Очікувався аргумент дії «" + name.text + "».");
+        break;
+      }
+      call->kids.push_back(parseExpression());
+    }
+    return call;
+  }
+
+  [[nodiscard]] static int infixPrec(TokenKind kind) {
+    switch (kind) {
+    case TokenKind::Or:
+      return precValue(Prec::Or);
+    case TokenKind::And:
+      return precValue(Prec::And);
+    case TokenKind::Equal:
+    case TokenKind::NotEqual:
+    case TokenKind::Greater:
+    case TokenKind::Less:
+      return precValue(Prec::Cmp);
+    case TokenKind::Add:
+    case TokenKind::Sub:
+      return precValue(Prec::Sum);
+    case TokenKind::Mul:
+    case TokenKind::Div:
+      return precValue(Prec::Product);
+    default:
+      return precValue(Prec::None);
+    }
+  }
+
+  [[nodiscard]] static BinaryOp binaryOf(TokenKind kind) {
+    switch (kind) {
+    case TokenKind::Or:
+      return BinaryOp::Or;
+    case TokenKind::And:
+      return BinaryOp::And;
+    case TokenKind::Equal:
+      return BinaryOp::Equal;
+    case TokenKind::NotEqual:
+      return BinaryOp::NotEqual;
+    case TokenKind::Greater:
+      return BinaryOp::Greater;
+    case TokenKind::Less:
+      return BinaryOp::Less;
+    case TokenKind::Sub:
+      return BinaryOp::Sub;
+    case TokenKind::Mul:
+      return BinaryOp::Mul;
+    case TokenKind::Div:
+      return BinaryOp::Div;
+    case TokenKind::Add:
+    default:
+      return BinaryOp::Add;
+    }
+  }
+};
+
+void dumpExpr(const Expr *expr, std::string &out, int indent);
+
+void writeIndent(std::string &out, int indent) {
+  out.append(static_cast<std::size_t>(indent), ' ');
+}
+
+void dumpStmt(const Stmt &statement, std::string &out, int indent) {
+  writeIndent(out, indent);
+  switch (statement.kind) {
+  case StmtKind::Let:
+    out += "нехай " + statement.name + "\n";
+    dumpExpr(statement.expr.get(), out, indent + 2);
+    break;
+  case StmtKind::Print:
+    out += "написати\n";
+    for (const auto &arg : statement.args) {
+      dumpExpr(arg.get(), out, indent + 2);
+    }
+    break;
+  case StmtKind::Return:
+    out += "повернути\n";
+    dumpExpr(statement.expr.get(), out, indent + 2);
+    break;
+  case StmtKind::If:
+    out += "якщо\n";
+    dumpExpr(statement.expr.get(), out, indent + 2);
+    writeIndent(out, indent);
+    out += "тоді\n";
+    for (const auto &child : statement.thenBody) {
+      dumpStmt(*child, out, indent + 2);
+    }
+    if (!statement.elseBody.empty()) {
+      writeIndent(out, indent);
+      out += "інакше\n";
+      for (const auto &child : statement.elseBody) {
+        dumpStmt(*child, out, indent + 2);
+      }
+    }
+    break;
+  case StmtKind::While:
+    out += "поки\n";
+    dumpExpr(statement.expr.get(), out, indent + 2);
+    for (const auto &child : statement.thenBody) {
+      dumpStmt(*child, out, indent + 2);
+    }
+    break;
+  case StmtKind::For:
+    out += "для " + statement.name + "\n";
+    dumpExpr(statement.expr.get(), out, indent + 2);
+    dumpExpr(statement.expr2.get(), out, indent + 2);
+    for (const auto &child : statement.thenBody) {
+      dumpStmt(*child, out, indent + 2);
+    }
+    break;
+  case StmtKind::Func:
+    out += "дія " + statement.name;
+    if (!statement.params.empty()) {
+      out += " з";
+      for (const std::string &param : statement.params) {
+        out += " " + param;
+      }
+    }
+    out += "\n";
+    for (const auto &child : statement.thenBody) {
+      dumpStmt(*child, out, indent + 2);
+    }
+    break;
+  case StmtKind::ExprStmt:
+    out += "вираз\n";
+    dumpExpr(statement.expr.get(), out, indent + 2);
+    break;
+  }
+}
+
+const char *binaryName(BinaryOp op) {
+  switch (op) {
+  case BinaryOp::Add:
+    return "додати";
+  case BinaryOp::Sub:
+    return "відняти";
+  case BinaryOp::Mul:
+    return "помножити";
+  case BinaryOp::Div:
+    return "поділити";
+  case BinaryOp::Equal:
+    return "дорівнює";
+  case BinaryOp::NotEqual:
+    return "не дорівнює";
+  case BinaryOp::Greater:
+    return "більша";
+  case BinaryOp::Less:
+    return "менша";
+  case BinaryOp::And:
+    return "і";
+  case BinaryOp::Or:
+    return "або";
+  }
+  return "операція";
+}
+
+void dumpExpr(const Expr *expr, std::string &out, int indent) {
+  writeIndent(out, indent);
+  if (expr == nullptr) {
+    out += "порожньо\n";
+    return;
+  }
+  switch (expr->kind) {
+  case ExprKind::Number:
+    if (std::isfinite(expr->number) && expr->number == std::trunc(expr->number) &&
+        std::abs(expr->number) < 1e15) {
+      out += "число " + std::format("{}", static_cast<long long>(expr->number)) + "\n";
+    } else {
+      out += "число " + std::format("{}", expr->number) + "\n";
+    }
+    break;
+  case ExprKind::String:
+    out += "текст «" + expr->text + "»\n";
+    break;
+  case ExprKind::Bool:
+    out += std::string(expr->flag ? "так" : "ні") + "\n";
+    break;
+  case ExprKind::Name:
+    out += "ім'я " + expr->text + "\n";
+    break;
+  case ExprKind::Unary:
+    out += "не\n";
+    dumpExpr(expr->kids.empty() ? nullptr : expr->kids.front().get(), out, indent + 2);
+    break;
+  case ExprKind::Binary:
+    out += binaryName(expr->binary);
+    out += "\n";
+    dumpExpr(expr->kids.size() > 0 ? expr->kids[0].get() : nullptr, out, indent + 2);
+    dumpExpr(expr->kids.size() > 1 ? expr->kids[1].get() : nullptr, out, indent + 2);
+    break;
+  case ExprKind::Call:
+    out += "виклик " + expr->text + "\n";
+    for (const auto &kid : expr->kids) {
+      dumpExpr(kid.get(), out, indent + 2);
+    }
+    break;
+  case ExprKind::List:
+    out += "список\n";
+    for (const auto &kid : expr->kids) {
+      dumpExpr(kid.get(), out, indent + 2);
+    }
+    break;
+  }
+}
+
+} // namespace
+
+ParseResult parse(std::string_view source, bool allowIncomplete) {
+  const LexResult lexed = lex(source);
+  if (!lexed.diagnostics.empty()) {
+    ParseResult result;
+    result.diagnostics = lexed.diagnostics;
+    return result;
+  }
+  Parser parser(lexed.tokens, allowIncomplete);
+  return parser.parse();
+}
+
+std::string dumpProgram(const ProgramAst &program) {
+  std::string out;
+  for (const auto &statement : program.statements) {
+    dumpStmt(*statement, out, 0);
+  }
+  return out;
+}
+
+} // namespace ngl::core

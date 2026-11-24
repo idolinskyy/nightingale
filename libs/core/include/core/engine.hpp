@@ -1,0 +1,44 @@
+#pragma once
+
+#include "core/diagnostic.hpp"
+
+#include <atomic>
+#include <iosfwd>
+#include <memory>
+#include <string_view>
+
+namespace ngl::core {
+
+class Engine;
+
+class Session {
+public:
+  Session();
+  ~Session();
+  Session(Session &&) noexcept;
+  Session &operator=(Session &&) noexcept;
+  Session(const Session &) = delete;
+  Session &operator=(const Session &) = delete;
+
+  void clearPending();
+
+private:
+  struct State;
+  std::unique_ptr<State> state_;
+  friend class Engine;
+};
+
+class Engine {
+public:
+  [[nodiscard]] RunResult run(std::string_view source, std::ostream &output,
+                              const std::atomic<bool> *stop = nullptr,
+                              std::istream *input = nullptr) const;
+
+  [[nodiscard]] RunResult evaluate(std::string_view line, Session &session, std::ostream &output,
+                                   const std::atomic<bool> *stop = nullptr,
+                                   std::istream *input = nullptr) const;
+
+  [[nodiscard]] RunResult disassemble(std::string_view source, std::ostream &output) const;
+};
+
+} // namespace ngl::core

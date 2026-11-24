@@ -16,7 +16,10 @@ foreach(catch_target IN ITEMS Catch2 Catch2WithMain)
     endif()
 endforeach()
 
-add_executable(unit_tests test_greeter.cpp)
+add_executable(unit_tests
+    test_lexer.cpp
+    test_parser.cpp
+    test_vm.cpp)
 
 target_link_libraries(unit_tests PRIVATE
     nightingale::Core
