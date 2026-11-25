@@ -1,9 +1,15 @@
 include(FetchContent)
 
+set(NIGHTINGALE_CATCH2_SOURCE "${PROJECT_SOURCE_DIR}/.deps/catch2-src")
+if(NOT FETCHCONTENT_SOURCE_DIR_CATCH2 AND EXISTS "${NIGHTINGALE_CATCH2_SOURCE}/CMakeLists.txt")
+    set(FETCHCONTENT_SOURCE_DIR_CATCH2 "${NIGHTINGALE_CATCH2_SOURCE}")
+endif()
+
 FetchContent_Declare(
     Catch2
     GIT_REPOSITORY https://github.com/catchorg/Catch2.git
     GIT_TAG v3.5.2
+    GIT_SHALLOW TRUE
     SYSTEM)
 FetchContent_MakeAvailable(Catch2)
 

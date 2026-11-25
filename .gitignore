@@ -81,6 +81,7 @@ CMakeLists.txt.user*
 .uic/
 /build*/
 /dist/
+.deps/
 *.sqlite*
 
 # Compilation database (generated under build/; optional root symlink)

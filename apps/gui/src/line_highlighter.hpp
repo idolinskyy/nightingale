@@ -2,6 +2,8 @@
 
 #include <core/lexer.hpp>
 
+#include "editor_settings.hpp"
+
 #include <QColor>
 #include <QFont>
 #include <QSyntaxHighlighter>
@@ -22,6 +24,18 @@ public:
     comment_.setProperty(nonCodeFormatProperty, true);
     number_.setForeground(QColor(194, 65, 12));
     latin_.setForeground(background.lightness() < 128 ? QColor(255, 210, 90) : QColor(136, 88, 0));
+  }
+
+  void applySyntaxSettings(const SyntaxHighlightSettings &settings) {
+    keyword_.setForeground(settings.keyword);
+    keyword_.setFontWeight(settings.keywordBold ? QFont::Bold : QFont::Normal);
+    string_.setForeground(settings.string);
+    string_.setFontItalic(settings.stringItalic);
+    comment_.setForeground(settings.comment);
+    comment_.setFontItalic(settings.commentItalic);
+    number_.setForeground(settings.number);
+    latin_.setForeground(settings.latin);
+    rehighlight();
   }
 
 protected:

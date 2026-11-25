@@ -20,6 +20,7 @@
 #include <QToolTip>
 
 #include <algorithm>
+#include <set>
 #include <vector>
 
 class CodeEditor;
@@ -441,6 +442,18 @@ public:
     setTextCursor(cursor);
   }
 
+  [[nodiscard]] std::set<int> breakpoints() const { return breakpoints_; }
+
+  void toggleBreakpoint(int line) {
+    if (line < 1) {
+      return;
+    }
+    if (!breakpoints_.insert(line).second) {
+      breakpoints_.erase(line);
+    }
+    lineNumbers_->update();
+  }
+
   void paintLineNumbers(QPaintEvent *event) {
     QPainter painter(lineNumbers_);
     painter.fillRect(event->rect(), palette().alternateBase());
@@ -451,6 +464,12 @@ public:
     painter.setPen(palette().color(QPalette::Text));
     while (block.isValid() && top <= event->rect().bottom()) {
       if (block.isVisible() && bottom >= event->rect().top()) {
+        if (breakpoints_.contains(number + 1)) {
+          painter.setBrush(QColor(190, 55, 55));
+          painter.setPen(Qt::NoPen);
+          painter.drawEllipse(QRect(3, top + (fontMetrics().height() - 8) / 2, 8, 8));
+        }
+        painter.setPen(palette().color(QPalette::Text));
         painter.drawText(0, top, lineNumbers_->width() - 5, fontMetrics().height(), Qt::AlignRight,
                          QString::number(number + 1));
       }
@@ -525,6 +544,14 @@ protected:
   }
 
   void mousePressEvent(QMouseEvent *event) override {
+    if (event->button() == Qt::LeftButton && event->position().x() < lineNumberAreaWidth()) {
+      const QPoint textPosition(
+        std::max(0, static_cast<int>(event->position().x()) - lineNumberAreaWidth()),
+        static_cast<int>(event->position().y()));
+      const QTextCursor cursor = cursorForPosition(textPosition);
+      toggleBreakpoint(cursor.blockNumber() + 1);
+      return;
+    }
     QPlainTextEdit::mousePressEvent(event);
     if (event->button() == Qt::LeftButton) {
       const QString word = wordAt(viewport()->mapFromGlobal(event->globalPosition().toPoint()));
@@ -618,6 +645,7 @@ private:
   QCompleter *completer_ = nullptr;
   std::vector<std::string> keywords_;
   QString tooltipSource_;
+  std::set<int> breakpoints_;
   std::vector<ngl::core::Symbol> symbols_;
 };
 

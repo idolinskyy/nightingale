@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstddef>
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -40,6 +41,35 @@ struct RunResult {
   std::vector<Diagnostic> diagnostics;
   std::vector<Symbol> symbols;
 };
+
+struct DebugVariable {
+  std::string name;
+  std::string type;
+  std::string value;
+};
+
+struct DebugFrame {
+  std::string name;
+  int line = 1;
+  int callLine = 1;
+  std::vector<DebugVariable> locals;
+};
+
+struct DebugSnapshot {
+  int line = 1;
+  int column = 1;
+  std::vector<DebugVariable> globals;
+  std::vector<DebugFrame> stack;
+};
+
+enum class DebugCommand { Continue, StepSentence, StepInto, Stop };
+
+struct DebugOptions {
+  std::vector<int> breakpoints;
+  bool stopOnStart = false;
+};
+
+using DebugCallback = std::function<DebugCommand(const DebugSnapshot &)>;
 
 [[nodiscard]] inline std::string formatDiagnostic(const Diagnostic &diagnostic) {
   std::string formatted = "Рядок " + std::to_string(diagnostic.line) + ", стовпець " +

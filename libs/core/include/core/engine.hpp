@@ -6,6 +6,7 @@
 #include <iosfwd>
 #include <memory>
 #include <optional>
+#include <ostream>
 #include <string_view>
 
 namespace ngl::core {
@@ -47,6 +48,11 @@ public:
   [[nodiscard]] RunResult run(std::string_view source, std::ostream &output,
                               const std::atomic<bool> *stop = nullptr,
                               std::istream *input = nullptr) const;
+
+  [[nodiscard]] RunResult runDebug(std::string_view source, std::ostream &output,
+                                   const DebugOptions &options, DebugCallback callback,
+                                   const std::atomic<bool> *stop = nullptr,
+                                   std::istream *input = nullptr) const;
 
   [[nodiscard]] RunResult evaluate(std::string_view line, Session &session, std::ostream &output,
                                    const std::atomic<bool> *stop = nullptr,

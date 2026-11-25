@@ -83,6 +83,48 @@ TEST_CASE("Engine check exposes declarations and original action parameters", "[
   REQUIRE_FALSE(result.symbols[5].local);
 }
 
+TEST_CASE("Debug run stops at breakpoint and exposes globals", "[vm]") {
+  ngl::core::Engine engine;
+  ngl::core::DebugSnapshot paused;
+  ngl::core::DebugOptions options;
+  options.breakpoints = {2};
+  std::ostringstream output;
+
+  const auto result = engine.runDebug("нехай x це 10.\nнехай y це 20.\n", output, options,
+                                      [&paused](const ngl::core::DebugSnapshot &snapshot) {
+                                        paused = snapshot;
+                                        return ngl::core::DebugCommand::Stop;
+                                      });
+
+  REQUIRE(result.status == ngl::core::RunStatus::Stopped);
+  REQUIRE(paused.line == 2);
+  const auto foundX =
+    std::find_if(paused.globals.begin(), paused.globals.end(),
+                 [](const ngl::core::DebugVariable &variable) { return variable.name == "x"; });
+  REQUIRE(foundX != paused.globals.end());
+  REQUIRE(foundX->value == "10");
+}
+
+TEST_CASE("Debug run step sentence advances to the next source line", "[vm]") {
+  ngl::core::Engine engine;
+  std::vector<int> pausedLines;
+  ngl::core::DebugOptions options;
+  options.stopOnStart = true;
+  std::ostringstream output;
+
+  const auto result = engine.runDebug("нехай x це 10.\nнехай y це 20.\n", output, options,
+                                      [&pausedLines](const ngl::core::DebugSnapshot &snapshot) {
+                                        pausedLines.push_back(snapshot.line);
+                                        if (pausedLines.size() == 1) {
+                                          return ngl::core::DebugCommand::StepSentence;
+                                        }
+                                        return ngl::core::DebugCommand::Stop;
+                                      });
+
+  REQUIRE(result.status == ngl::core::RunStatus::Stopped);
+  REQUIRE(pausedLines == std::vector<int>{1, 2});
+}
+
 TEST_CASE("Engine check exposes record fields", "[vm]") {
   ngl::core::Engine engine;
   const auto result = engine.check("нехай точка це запис з x 1 та y 2.\n");
@@ -1041,6 +1083,18 @@ TEST_CASE("Read returns a line and length counts letters", "[vm]") {
                           output, &input);
   REQUIRE(result.status == ngl::core::RunStatus::Ok);
   REQUIRE(output == "Привіт\n5\n");
+}
+
+TEST_CASE("Read converts numeric and boolean variable names", "[vm]") {
+  std::string output;
+  std::istringstream input("42.5\nтак\n");
+  const auto result = run("нехай число це прочитати.\n"
+                          "нехай прапор це прочитати.\n"
+                          "написати число.\n"
+                          "написати прапор.\n",
+                          output, &input);
+  REQUIRE(result.status == ngl::core::RunStatus::Ok);
+  REQUIRE(output == "42.5\nтак\n");
 }
 
 TEST_CASE("Math builtins validate types and preserve remainder and rounding rules", "[vm]") {

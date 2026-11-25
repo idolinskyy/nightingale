@@ -1,15 +1,40 @@
 #pragma once
 
+#include <QCheckBox>
+#include <QColorDialog>
+#include <QComboBox>
 #include <QDialog>
 #include <QDialogButtonBox>
 #include <QFontComboBox>
 #include <QFontDatabase>
 #include <QFormLayout>
+#include <QHBoxLayout>
 #include <QLabel>
 #include <QPushButton>
 #include <QSettings>
 #include <QSpinBox>
+#include <QTabWidget>
 #include <QVBoxLayout>
+
+struct SyntaxHighlightSettings {
+  QColor keyword = QColor(29, 78, 216);
+  QColor string = QColor(4, 120, 87);
+  QColor comment = QColor(107, 114, 128);
+  QColor number = QColor(194, 65, 12);
+  QColor latin = QColor(136, 88, 0);
+  bool keywordBold = true;
+  bool stringItalic = false;
+  bool commentItalic = true;
+};
+
+struct WindowThemeSettings {
+  QColor window = QColor(245, 246, 248);
+  QColor base = QColor(255, 255, 255);
+  QColor text = QColor(35, 38, 42);
+  QColor button = QColor(248, 249, 251);
+  QColor highlight = QColor(45, 120, 180);
+  QColor highlightText = QColor(255, 255, 255);
+};
 
 [[nodiscard]] inline QFont defaultEditorFont() {
   QFont font = QFontDatabase::systemFont(QFontDatabase::FixedFont);
@@ -39,27 +64,133 @@ inline bool saveEditorFont(QSettings &settings, const QFont &font) {
   return settings.status() == QSettings::NoError;
 }
 
+inline SyntaxHighlightSettings loadSyntaxHighlightSettings(const QSettings &settings) {
+  SyntaxHighlightSettings value;
+  value.keyword = settings.value("highlight/keyword", value.keyword).value<QColor>();
+  value.string = settings.value("highlight/string", value.string).value<QColor>();
+  value.comment = settings.value("highlight/comment", value.comment).value<QColor>();
+  value.number = settings.value("highlight/number", value.number).value<QColor>();
+  value.latin = settings.value("highlight/latin", value.latin).value<QColor>();
+  value.keywordBold = settings.value("highlight/keywordBold", true).toBool();
+  value.stringItalic = settings.value("highlight/stringItalic", false).toBool();
+  value.commentItalic = settings.value("highlight/commentItalic", true).toBool();
+  return value;
+}
+
+inline void saveSyntaxHighlightSettings(QSettings &settings, const SyntaxHighlightSettings &value) {
+  settings.setValue("highlight/keyword", value.keyword);
+  settings.setValue("highlight/string", value.string);
+  settings.setValue("highlight/comment", value.comment);
+  settings.setValue("highlight/number", value.number);
+  settings.setValue("highlight/latin", value.latin);
+  settings.setValue("highlight/keywordBold", value.keywordBold);
+  settings.setValue("highlight/stringItalic", value.stringItalic);
+  settings.setValue("highlight/commentItalic", value.commentItalic);
+}
+
+inline WindowThemeSettings loadWindowThemeSettings(const QSettings &settings) {
+  WindowThemeSettings value;
+  value.window = settings.value("theme/window", value.window).value<QColor>();
+  value.base = settings.value("theme/base", value.base).value<QColor>();
+  value.text = settings.value("theme/text", value.text).value<QColor>();
+  value.button = settings.value("theme/button", value.button).value<QColor>();
+  value.highlight = settings.value("theme/highlight", value.highlight).value<QColor>();
+  value.highlightText = settings.value("theme/highlightText", value.highlightText).value<QColor>();
+  return value;
+}
+
+inline void saveWindowThemeSettings(QSettings &settings, const WindowThemeSettings &value);
+
+inline bool saveAppearanceSettings(QSettings &settings, const SyntaxHighlightSettings &syntax,
+                                   const WindowThemeSettings &theme) {
+  saveSyntaxHighlightSettings(settings, syntax);
+  saveWindowThemeSettings(settings, theme);
+  settings.sync();
+  return settings.status() == QSettings::NoError;
+}
+
+inline void saveWindowThemeSettings(QSettings &settings, const WindowThemeSettings &value) {
+  settings.setValue("theme/window", value.window);
+  settings.setValue("theme/base", value.base);
+  settings.setValue("theme/text", value.text);
+  settings.setValue("theme/button", value.button);
+  settings.setValue("theme/highlight", value.highlight);
+  settings.setValue("theme/highlightText", value.highlightText);
+}
+
 class EditorSettingsDialog : public QDialog {
 public:
-  explicit EditorSettingsDialog(const QFont &font, QWidget *parent = nullptr) : QDialog(parent) {
+  explicit EditorSettingsDialog(const QFont &font, QWidget *parent = nullptr)
+      : EditorSettingsDialog(font, SyntaxHighlightSettings{}, WindowThemeSettings{}, parent) {}
+
+  explicit EditorSettingsDialog(const QFont &font, const SyntaxHighlightSettings &syntax,
+                                const WindowThemeSettings &theme, QWidget *parent = nullptr)
+      : QDialog(parent) {
     setWindowTitle(QStringLiteral("Налаштування"));
+    resize(560, 440);
     auto *layout = new QVBoxLayout(this);
+    auto *tabs = new QTabWidget(this);
+
+    auto *fontTab = new QWidget(tabs);
+    auto *fontLayout = new QVBoxLayout(fontTab);
     auto *form = new QFormLayout;
-    family_ = new QFontComboBox(this);
+    family_ = new QFontComboBox(fontTab);
     family_->setObjectName(QStringLiteral("fontFamily"));
     family_->setCurrentFont(font);
-    size_ = new QSpinBox(this);
+    size_ = new QSpinBox(fontTab);
     size_->setObjectName(QStringLiteral("fontSize"));
     size_->setRange(6, 72);
     size_->setValue(font.pointSize() > 0 ? font.pointSize() : 12);
     form->addRow(QStringLiteral("Шрифт програми"), family_);
     form->addRow(QStringLiteral("Розмір, пт"), size_);
-    layout->addLayout(form);
-
-    preview_ = new QLabel(QStringLiteral("поле x у точці"), this);
+    fontLayout->addLayout(form);
+    preview_ = new QLabel(QStringLiteral("нехай поле це «приклад»"), fontTab);
     preview_->setObjectName(QStringLiteral("fontPreview"));
+    preview_->setMinimumHeight(80);
     preview_->setWordWrap(true);
-    layout->addWidget(preview_);
+    fontLayout->addWidget(preview_);
+    tabs->addTab(fontTab, QStringLiteral("Шрифт"));
+
+    auto *syntaxTab = new QWidget(tabs);
+    auto *syntaxLayout = new QVBoxLayout(syntaxTab);
+    syntaxPreset_ = new QComboBox(syntaxTab);
+    syntaxPreset_->addItems({QStringLiteral("Світлий"), QStringLiteral("Темний"),
+                             QStringLiteral("Контрастний"), QStringLiteral("Власний")});
+    syntaxLayout->addWidget(syntaxPreset_);
+    syntaxKeywordBold_ = new QCheckBox(QStringLiteral("Ключові слова жирним"), syntaxTab);
+    syntaxStringItalic_ = new QCheckBox(QStringLiteral("Текст курсивом"), syntaxTab);
+    syntaxCommentItalic_ = new QCheckBox(QStringLiteral("Коментарі курсивом"), syntaxTab);
+    syntaxKeywordBold_->setChecked(syntax.keywordBold);
+    syntaxStringItalic_->setChecked(syntax.stringItalic);
+    syntaxCommentItalic_->setChecked(syntax.commentItalic);
+    syntaxLayout->addWidget(syntaxKeywordBold_);
+    syntaxLayout->addWidget(syntaxStringItalic_);
+    syntaxLayout->addWidget(syntaxCommentItalic_);
+    syntaxKeyword_ = addColorRow(syntaxLayout, QStringLiteral("Ключові слова"), syntax.keyword);
+    syntaxString_ = addColorRow(syntaxLayout, QStringLiteral("Текст і рядки"), syntax.string);
+    syntaxComment_ = addColorRow(syntaxLayout, QStringLiteral("Коментарі"), syntax.comment);
+    syntaxNumber_ = addColorRow(syntaxLayout, QStringLiteral("Числа"), syntax.number);
+    syntaxLatin_ = addColorRow(syntaxLayout, QStringLiteral("Латинські літери"), syntax.latin);
+    syntaxPreset_->setCurrentIndex(detectSyntaxPreset(syntax));
+    tabs->addTab(syntaxTab, QStringLiteral("Підсвітка"));
+
+    auto *themeTab = new QWidget(tabs);
+    auto *themeLayout = new QVBoxLayout(themeTab);
+    themePreset_ = new QComboBox(themeTab);
+    themePreset_->addItems({QStringLiteral("Світла"), QStringLiteral("Темна"),
+                            QStringLiteral("Контрастна"), QStringLiteral("Власна")});
+    themeLayout->addWidget(themePreset_);
+    themeWindow_ = addColorRow(themeLayout, QStringLiteral("Вікно"), theme.window);
+    themeBase_ = addColorRow(themeLayout, QStringLiteral("Редактор і поля"), theme.base);
+    themeText_ = addColorRow(themeLayout, QStringLiteral("Текст"), theme.text);
+    themeButton_ = addColorRow(themeLayout, QStringLiteral("Кнопки"), theme.button);
+    themeHighlight_ = addColorRow(themeLayout, QStringLiteral("Виділення"), theme.highlight);
+    themeHighlightText_ =
+      addColorRow(themeLayout, QStringLiteral("Текст виділення"), theme.highlightText);
+    themePreset_->setCurrentIndex(detectThemePreset(theme));
+    tabs->addTab(themeTab, QStringLiteral("Тема вікна"));
+
+    layout->addWidget(tabs);
     auto *buttons = new QDialogButtonBox(QDialogButtonBox::Save | QDialogButtonBox::Cancel, this);
     buttons->button(QDialogButtonBox::Save)->setText(QStringLiteral("Зберегти"));
     buttons->button(QDialogButtonBox::Cancel)->setText(QStringLiteral("Скасувати"));
@@ -67,6 +198,14 @@ public:
 
     connect(family_, &QFontComboBox::currentFontChanged, this, [this] { updatePreview(); });
     connect(size_, &QSpinBox::valueChanged, this, [this] { updatePreview(); });
+    connect(syntaxPreset_, &QComboBox::currentIndexChanged, this, [this](int index) {
+      if (index < 3)
+        applySyntaxPreset(index);
+    });
+    connect(themePreset_, &QComboBox::currentIndexChanged, this, [this](int index) {
+      if (index < 3)
+        applyThemePreset(index);
+    });
     connect(buttons, &QDialogButtonBox::accepted, this, &QDialog::accept);
     connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
     updatePreview();
@@ -78,10 +217,198 @@ public:
     return font;
   }
 
+  [[nodiscard]] SyntaxHighlightSettings selectedSyntax() const {
+    SyntaxHighlightSettings value;
+    value.keyword = colorOf(syntaxKeyword_);
+    value.string = colorOf(syntaxString_);
+    value.comment = colorOf(syntaxComment_);
+    value.number = colorOf(syntaxNumber_);
+    value.latin = colorOf(syntaxLatin_);
+    value.keywordBold = syntaxKeywordBold_->isChecked();
+    value.stringItalic = syntaxStringItalic_->isChecked();
+    value.commentItalic = syntaxCommentItalic_->isChecked();
+    return value;
+  }
+
+  [[nodiscard]] WindowThemeSettings selectedTheme() const {
+    WindowThemeSettings value;
+    value.window = colorOf(themeWindow_);
+    value.base = colorOf(themeBase_);
+    value.text = colorOf(themeText_);
+    value.button = colorOf(themeButton_);
+    value.highlight = colorOf(themeHighlight_);
+    value.highlightText = colorOf(themeHighlightText_);
+    return value;
+  }
+
 private:
+  QPushButton *addColorRow(QVBoxLayout *layout, const QString &label, const QColor &color) {
+    auto *row = new QWidget(this);
+    auto *rowLayout = new QHBoxLayout(row);
+    rowLayout->setContentsMargins(0, 0, 0, 0);
+    auto *labelWidget = new QLabel(label, row);
+    labelWidget->setFixedWidth(180);
+    rowLayout->addWidget(labelWidget);
+    auto *button = new QPushButton(row);
+    button->setProperty("color", color);
+    button->setFixedWidth(96);
+    rowLayout->addWidget(button);
+    rowLayout->addStretch(1);
+    layout->addWidget(row);
+    updateColorButton(button, color);
+    connect(button, &QPushButton::clicked, this, [this, button] {
+      const QColor chosen = QColorDialog::getColor(colorOf(button), this);
+      if (chosen.isValid()) {
+        button->setProperty("color", chosen);
+        updateColorButton(button, chosen);
+        if (button == syntaxKeyword_ || button == syntaxString_ || button == syntaxComment_ ||
+            button == syntaxNumber_ || button == syntaxLatin_) {
+          syntaxPreset_->setCurrentIndex(3);
+        } else {
+          themePreset_->setCurrentIndex(3);
+        }
+      }
+    });
+    return button;
+  }
+
+  static QColor colorOf(const QPushButton *button) {
+    return button->property("color").value<QColor>();
+  }
+
+  static void updateColorButton(QPushButton *button, const QColor &color) {
+    button->setStyleSheet(QStringLiteral("background:%1; color:%2;")
+                            .arg(color.name(), color.lightness() < 128
+                                                 ? QStringLiteral("#ffffff")
+                                                 : QStringLiteral("#202020")));
+  }
+
+  static int detectSyntaxPreset(const SyntaxHighlightSettings &value) {
+    const SyntaxHighlightSettings light;
+    if (value.keyword == light.keyword && value.string == light.string &&
+        value.comment == light.comment && value.number == light.number &&
+        value.latin == light.latin) {
+      return 0;
+    }
+    if (value.keyword == QColor(100, 180, 255) && value.string == QColor(120, 220, 170) &&
+        value.comment == QColor(170, 175, 185)) {
+      return 1;
+    }
+    if (value.keyword == QColor(0, 110, 255) && value.string == QColor(0, 110, 70) &&
+        value.comment == QColor(80, 80, 80)) {
+      return 2;
+    }
+    return 3;
+  }
+
+  static int detectThemePreset(const WindowThemeSettings &value) {
+    const WindowThemeSettings light;
+    if (value.window == light.window && value.base == light.base && value.text == light.text &&
+        value.button == light.button && value.highlight == light.highlight &&
+        value.highlightText == light.highlightText) {
+      return 0;
+    }
+    if (value.window == QColor(35, 38, 42) && value.base == QColor(30, 32, 36) &&
+        value.text == QColor(235, 238, 242)) {
+      return 1;
+    }
+    if (value.window == QColor(0, 0, 0) && value.base == QColor(255, 255, 255) &&
+        value.text == QColor(0, 0, 0)) {
+      return 2;
+    }
+    return 3;
+  }
+
+  void applySyntaxPreset(int index) {
+    SyntaxHighlightSettings preset;
+    if (index == 0) {
+      preset = SyntaxHighlightSettings{};
+    } else if (index == 1) {
+      preset = {QColor(100, 180, 255),
+                QColor(120, 220, 170),
+                QColor(170, 175, 185),
+                QColor(255, 180, 90),
+                QColor(255, 210, 90),
+                true,
+                false,
+                true};
+    } else if (index == 2) {
+      preset = {QColor(0, 110, 255),
+                QColor(0, 110, 70),
+                QColor(80, 80, 80),
+                QColor(180, 50, 0),
+                QColor(120, 75, 0),
+                true,
+                false,
+                false};
+    }
+    setSyntaxPreset(preset);
+  }
+
+  void setSyntaxPreset(const SyntaxHighlightSettings &preset) {
+    struct Pair {
+      QPushButton *button;
+      QColor color;
+    };
+    for (const Pair pair :
+         {Pair{syntaxKeyword_, preset.keyword}, Pair{syntaxString_, preset.string},
+          Pair{syntaxComment_, preset.comment}, Pair{syntaxNumber_, preset.number},
+          Pair{syntaxLatin_, preset.latin}}) {
+      pair.button->setProperty("color", pair.color);
+      updateColorButton(pair.button, pair.color);
+    }
+    syntaxKeywordBold_->setChecked(preset.keywordBold);
+    syntaxStringItalic_->setChecked(preset.stringItalic);
+    syntaxCommentItalic_->setChecked(preset.commentItalic);
+  }
+
+  void applyThemePreset(int index) {
+    WindowThemeSettings preset;
+    if (index == 0) {
+      preset = WindowThemeSettings{};
+    } else if (index == 1) {
+      preset = {QColor(35, 38, 42), QColor(30, 32, 36),   QColor(235, 238, 242),
+                QColor(55, 58, 62), QColor(69, 145, 210), QColor(255, 255, 255)};
+    } else if (index == 2) {
+      preset = {QColor(0, 0, 0),       QColor(255, 255, 255), QColor(0, 0, 0),
+                QColor(255, 255, 255), QColor(0, 90, 180),    QColor(255, 255, 255)};
+    }
+    setThemePreset(preset);
+  }
+
+  void setThemePreset(const WindowThemeSettings &preset) {
+    struct Pair {
+      QPushButton *button;
+      QColor color;
+    };
+    for (const Pair pair : {Pair{themeWindow_, preset.window}, Pair{themeBase_, preset.base},
+                            Pair{themeText_, preset.text}, Pair{themeButton_, preset.button},
+                            Pair{themeHighlight_, preset.highlight},
+                            Pair{themeHighlightText_, preset.highlightText}}) {
+      pair.button->setProperty("color", pair.color);
+      updateColorButton(pair.button, pair.color);
+    }
+  }
+
   void updatePreview() { preview_->setFont(selectedFont()); }
 
   QFontComboBox *family_ = nullptr;
   QSpinBox *size_ = nullptr;
   QLabel *preview_ = nullptr;
+  QComboBox *syntaxPreset_ = nullptr;
+  QComboBox *themePreset_ = nullptr;
+  QCheckBox *syntaxKeywordBold_ = nullptr;
+  QCheckBox *syntaxStringItalic_ = nullptr;
+  QCheckBox *syntaxCommentItalic_ = nullptr;
+  QPushButton *syntaxKeyword_ = nullptr;
+  QPushButton *syntaxString_ = nullptr;
+  QPushButton *syntaxComment_ = nullptr;
+  QPushButton *syntaxNumber_ = nullptr;
+  QPushButton *syntaxLatin_ = nullptr;
+  QPushButton *themeWindow_ = nullptr;
+  QPushButton *themeBase_ = nullptr;
+  QPushButton *themeText_ = nullptr;
+  QPushButton *themeButton_ = nullptr;
+  QPushButton *themeHighlight_ = nullptr;
+  QPushButton *themeHighlightText_ = nullptr;
 };

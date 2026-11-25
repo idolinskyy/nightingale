@@ -36,4 +36,9 @@ struct ExecResult {
                                  std::ostream &output, std::istream *input,
                                  const std::atomic<bool> *stop);
 
+[[nodiscard]] ExecResult executeDebug(const CompiledProgram &program, std::vector<Value> &globals,
+                                      std::ostream &output, std::istream *input,
+                                      const std::atomic<bool> *stop, const DebugOptions &options,
+                                      DebugCallback callback);
+
 } // namespace ngl::core

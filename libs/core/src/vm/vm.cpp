@@ -176,18 +176,26 @@ struct Frame {
   const Chunk *chunk = nullptr;
   std::size_t ip = 0;
   std::vector<Value> locals;
+  std::vector<bool> localInitialized;
+  std::string name = "основний";
+  int callLine = 1;
 };
 
 class Machine {
 public:
   Machine(const CompiledProgram &program, std::vector<Value> &globals, std::ostream &output,
-          std::istream *input, const std::atomic<bool> *stop)
+          std::istream *input, const std::atomic<bool> *stop,
+          const DebugOptions *debugOptions = nullptr, DebugCallback debugCallback = {})
       : program_(program), globals_(globals), output_(output),
-        input_(input != nullptr ? input : &std::cin), stop_(stop) {}
+        input_(input != nullptr ? input : &std::cin), stop_(stop), debugOptions_(debugOptions),
+        debugCallback_(std::move(debugCallback)), globalInitialized_(globals.size(), false) {
+    firstPausePending_ = debugOptions_ != nullptr && debugOptions_->stopOnStart;
+  }
 
   ExecResult run() {
     Frame main;
     main.chunk = &program_.main;
+    main.localInitialized.assign(main.chunk->localNames.size(), false);
     frames_.push_back(std::move(main));
     while (result_.status == RunStatus::Ok && !frames_.empty()) {
       if (stop_ != nullptr && stop_->load(std::memory_order_relaxed)) {
@@ -203,6 +211,11 @@ public:
         continue;
       }
       const Instruction instruction = frame.chunk->code[frame.ip];
+      if (debugOptions_ != nullptr && debugCallback_) {
+        if (maybePause(instruction, frame)) {
+          continue;
+        }
+      }
       ++frame.ip;
       const Chunk *chunk = frame.chunk;
       execute(instruction, *chunk);
@@ -216,6 +229,17 @@ private:
   std::ostream &output_;
   std::istream *input_ = nullptr;
   const std::atomic<bool> *stop_ = nullptr;
+  const DebugOptions *debugOptions_ = nullptr;
+  DebugCallback debugCallback_;
+  std::vector<bool> globalInitialized_;
+  enum class StepMode { Continue, Sentence, Into };
+  StepMode stepMode_ = StepMode::Continue;
+  int stepLine_ = 0;
+  std::size_t stepDepth_ = 0;
+  bool firstPausePending_ = false;
+  int suppressedLine_ = 0;
+  std::size_t suppressedDepth_ = 0;
+  bool suppressBreakpoint_ = false;
   std::vector<Frame> frames_;
   std::vector<Value> stack_;
   ExecResult result_;
@@ -243,6 +267,107 @@ private:
   }
 
   void push(Value value) { stack_.push_back(std::move(value)); }
+
+  [[nodiscard]] DebugSnapshot snapshot(const Instruction &instruction) const {
+    DebugSnapshot snapshot;
+    snapshot.line = instruction.line;
+    snapshot.column = instruction.column;
+    for (std::size_t index = 0; index < globals_.size(); ++index) {
+      if (index >= program_.globalNames.size()) {
+        break;
+      }
+      if (!globalInitialized_[index]) {
+        continue;
+      }
+      const std::string &globalName = program_.globalNames[index];
+      if (globalName.empty() || globalName.front() == '$') {
+        continue;
+      }
+      snapshot.globals.push_back(
+        {globalName, typeName(globals_[index].kind), showValue(globals_[index])});
+    }
+    for (const Frame &frame : frames_) {
+      DebugFrame debugFrame;
+      debugFrame.name = frame.name;
+      debugFrame.line = frame.chunk == &program_.main ? instruction.line : 1;
+      debugFrame.callLine = frame.callLine;
+      const std::size_t count = std::min(frame.locals.size(), frame.chunk->localNames.size());
+      for (std::size_t index = 0; index < count; ++index) {
+        if (index < frame.localInitialized.size() && !frame.localInitialized[index]) {
+          continue;
+        }
+        debugFrame.locals.push_back({frame.chunk->localNames[index],
+                                     typeName(frame.locals[index].kind),
+                                     showValue(frame.locals[index])});
+      }
+      snapshot.stack.push_back(std::move(debugFrame));
+    }
+    if (!snapshot.stack.empty()) {
+      snapshot.stack.back().line = instruction.line;
+    }
+    return snapshot;
+  }
+
+  [[nodiscard]] bool maybePause(const Instruction &instruction, const Frame &) {
+    if (suppressBreakpoint_ &&
+        (instruction.line != suppressedLine_ || frames_.size() != suppressedDepth_)) {
+      suppressBreakpoint_ = false;
+    }
+    if (firstPausePending_) {
+      firstPausePending_ = false;
+      const DebugCommand command = debugCallback_(snapshot(instruction));
+      if (command == DebugCommand::Stop) {
+        result_.status = RunStatus::Stopped;
+        return true;
+      }
+      if (command == DebugCommand::StepSentence) {
+        stepMode_ = StepMode::Sentence;
+        stepLine_ = instruction.line;
+        stepDepth_ = frames_.size();
+      } else if (command == DebugCommand::StepInto) {
+        stepMode_ = StepMode::Into;
+        stepLine_ = instruction.line;
+      } else {
+        stepMode_ = StepMode::Continue;
+      }
+      return false;
+    }
+
+    bool breakpoint = false;
+    if (!suppressBreakpoint_) {
+      for (const int line : debugOptions_->breakpoints) {
+        if (line == instruction.line) {
+          breakpoint = true;
+          break;
+        }
+      }
+    }
+    const bool changedLine = stepMode_ == StepMode::Sentence
+                               ? instruction.line != stepLine_ && frames_.size() == stepDepth_
+                               : stepMode_ == StepMode::Into && instruction.line != stepLine_;
+    if (!breakpoint && !changedLine) {
+      return false;
+    }
+    suppressBreakpoint_ = breakpoint;
+    suppressedLine_ = instruction.line;
+    suppressedDepth_ = frames_.size();
+    const DebugCommand command = debugCallback_(snapshot(instruction));
+    if (command == DebugCommand::Stop) {
+      result_.status = RunStatus::Stopped;
+      return true;
+    }
+    if (command == DebugCommand::StepSentence) {
+      stepMode_ = StepMode::Sentence;
+      stepLine_ = instruction.line;
+      stepDepth_ = frames_.size();
+    } else if (command == DebugCommand::StepInto) {
+      stepMode_ = StepMode::Into;
+      stepLine_ = instruction.line;
+    } else {
+      stepMode_ = StepMode::Continue;
+    }
+    return false;
+  }
 
   [[nodiscard]] bool asNumber(const Instruction &instruction, const Value &value, double &number) {
     if (value.kind != ValueKind::Number || !std::isfinite(value.number)) {
@@ -378,6 +503,9 @@ private:
       }
       if (store) {
         frames_.back().locals[instruction.a] = pop(instruction);
+        if (instruction.a < frames_.back().localInitialized.size()) {
+          frames_.back().localInitialized[instruction.a] = true;
+        }
       } else {
         push(frames_.back().locals[instruction.a]);
       }
@@ -389,6 +517,9 @@ private:
     }
     if (store) {
       globals_[instruction.a] = pop(instruction);
+      if (instruction.a < globalInitialized_.size()) {
+        globalInitialized_[instruction.a] = true;
+      }
     } else {
       push(globals_[instruction.a]);
     }
@@ -666,9 +797,13 @@ private:
     }
     Frame frame;
     frame.chunk = &function.chunk;
+    frame.name = function.name;
+    frame.callLine = instruction.line;
     frame.locals.assign(function.localCount, Value{});
+    frame.localInitialized.assign(function.localCount, false);
     for (std::uint32_t index = 0; index < instruction.b && index < frame.locals.size(); ++index) {
       frame.locals[index] = std::move(args[index]);
+      frame.localInitialized[index] = true;
     }
     frames_.push_back(std::move(frame));
   }
@@ -747,6 +882,59 @@ private:
       Value result;
       result.kind = ValueKind::String;
       if (input_ != nullptr && std::getline(*input_, line)) {
+        std::string targetName;
+        if (!frames_.empty()) {
+          Frame &frame = frames_.back();
+          if (frame.ip < frame.chunk->code.size()) {
+            const Instruction &next = frame.chunk->code[frame.ip];
+            if (next.op == Op::StoreGlobal && next.a < program_.globalNames.size()) {
+              targetName = program_.globalNames[next.a];
+            } else if (next.op == Op::StoreLocal && frame.chunk == &program_.main) {
+              if (next.a < frame.locals.size()) {
+                targetName = next.a < frame.chunk->localNames.size()
+                               ? frame.chunk->localNames[next.a]
+                               : std::string{};
+              }
+            } else if (next.op == Op::StoreLocal && next.a < frame.chunk->localNames.size()) {
+              targetName = frame.chunk->localNames[next.a];
+            }
+          }
+        }
+        const std::string folded = lowerUtf8(targetName);
+        const bool numeric = folded.find("число") != std::string::npos ||
+                             folded.find("кількість") != std::string::npos ||
+                             folded.find("індекс") != std::string::npos ||
+                             folded.find("номер") != std::string::npos;
+        const bool boolean =
+          folded.find("так") != std::string::npos || folded.find("ні") != std::string::npos ||
+          folded.find("логіч") != std::string::npos || folded.find("прапор") != std::string::npos;
+        if (numeric) {
+          try {
+            std::size_t used = 0;
+            const double value = std::stod(line, &used);
+            if (used == line.size() && std::isfinite(value)) {
+              result.kind = ValueKind::Number;
+              result.number = value;
+              push(result);
+              return;
+            }
+          } catch (...) {
+          }
+        } else if (boolean) {
+          const std::string foldedLine = lowerUtf8(line);
+          if (foldedLine == "так") {
+            result.kind = ValueKind::Bool;
+            result.flag = true;
+            push(result);
+            return;
+          }
+          if (foldedLine == "ні") {
+            result.kind = ValueKind::Bool;
+            result.flag = false;
+            push(result);
+            return;
+          }
+        }
         result.text = std::move(line);
       }
       push(std::move(result));
@@ -887,6 +1075,16 @@ private:
 ExecResult execute(const CompiledProgram &program, std::vector<Value> &globals,
                    std::ostream &output, std::istream *input, const std::atomic<bool> *stop) {
   Machine machine(program, globals, output, input, stop);
+  return machine.run();
+}
+
+ExecResult executeDebug(const CompiledProgram &program, std::vector<Value> &globals,
+                        std::ostream &output, std::istream *input, const std::atomic<bool> *stop,
+                        const DebugOptions &options, DebugCallback callback) {
+  if (!callback) {
+    return execute(program, globals, output, input, stop);
+  }
+  Machine machine(program, globals, output, input, stop, &options, std::move(callback));
   return machine.run();
 }
 

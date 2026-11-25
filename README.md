@@ -274,13 +274,14 @@ example, after `нехай число це 7.`, standalone `число` yields `
 `.слв` files, run on a background thread, stop, an output pane, and an error
 list that moves the cursor to the reported line. The editor checks changed text
 without executing it and updates the error list. The window starts with the
-language features example. The “Введення” field below the output supplies lines
-to `прочитати`. Each run takes a snapshot; edits during execution apply only
-to the next run. An empty field immediately produces end of input. Input is
-disabled in the example by default: change `нехай читати це ні` to
-`нехай читати це так` to use the field or the command's standard input. The
-editor calls the same `Engine` as the command.
-
+language features example. Each `прочитати` call opens a dialog for one input line;
+there is no separate input pane. Names containing `число`, `кількість`, `індекс`, or
+`номер` use a number dialog; boolean-looking names use a `так`/`ні` choice; all others
+use a text dialog. The
+editor calls the same `Engine` as the command. Debug mode is available through
+“Налагодити” or `nightingale --налагоджувати file.slv --точка 12`. While paused,
+continue, step to the next sentence, step into an action, globals, locals, and the
+call stack are available.
 The side rail shows line numbers, and diagnostic spans receive wavy underlines.
 Selecting an error moves the cursor to its source position. After a space in
 program text, completion offers the regular list of keywords and visible declarations.
@@ -297,7 +298,7 @@ argument count. Completion does not open inside strings or comments. F12 or “�
 names are not guessed.
 
 “Редагування → Знайти” (`Ctrl+F`) opens case-insensitive forward/backward
-search with wrapping. “Редагування → Форматувати” (`Ctrl+Shift+I`) normalizes
+search with wrapping. The search toolbar can replace the current match or all matches. “Редагування → Форматувати” (`Ctrl+Shift+I`) normalizes
 block indentation and spacing between tokens. It preserves name spelling,
 quoted text, comments, and periods, using four spaces per block level.
 Syntactically invalid text is not changed, and the engine checks that the
@@ -315,8 +316,12 @@ backgrounds and light yellow on dark ones to distinguish
 them from Cyrillic, such as Latin `y` from Ukrainian `у`. In mixed identifiers
 only Latin letters are highlighted; strings and comments retain their colors.
 
-The “Налаштування → Шрифт програми…” menu opens a font and size selector with
-a preview. The editor defaults to the system fixed-width font at 12 points;
+The Settings menu has Font, Highlighting, and Window Theme tabs. Highlighting offers
+light, dark, and contrast presets plus separate colors and styles for keywords, strings,
+comments, numbers, and Latin letters. The Window Theme tab controls window, editor,
+button, selection, and selection-text colors.
+
+The Font tab opens a font and size selector with a preview. The editor defaults to the system fixed-width font at 12 points;
 the selectable range is 6–72 points. “Зберегти” applies and persists the
 selection for future launches, while “Скасувати” leaves it unchanged. The
 setting affects program text, not the output pane, and is stored per user
