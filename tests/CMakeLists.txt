@@ -36,13 +36,12 @@ target_link_libraries(unit_tests PRIVATE
     nightingale::Core
     Project::Options
     Catch2::Catch2WithMain
-    Project::Warnings        # Підключаємо тільки базові, без StrictWarnings
-)
+    Project::Warnings)
 
 if(BUILD_GUI)
-    find_package(Qt6 REQUIRED COMPONENTS Widgets Concurrent)
+    find_package(Qt6 REQUIRED COMPONENTS Widgets Concurrent Svg)
     target_sources(unit_tests PRIVATE test_gui.cpp)
-    target_link_libraries(unit_tests PRIVATE Qt6::Widgets Qt6::Concurrent)
+    target_link_libraries(unit_tests PRIVATE gui_icons Qt6::Widgets Qt6::Concurrent Qt6::Svg)
 endif()
 
 include(Catch)

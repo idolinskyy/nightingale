@@ -93,6 +93,8 @@ FormatResult Engine::format(std::string_view source) const {
   const std::u32string original = decodeUtf8(source, valid);
   if (!valid) {
     result.status = RunStatus::Error;
+    result.diagnostics.push_back(
+      Diagnostic{"Текст не є коректним UTF-8.", 1, 1, SourceSpan{1, 1, 1, 1}});
     return result;
   }
   std::u32string formatted;

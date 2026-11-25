@@ -105,6 +105,24 @@ TEST_CASE("Debug run stops at breakpoint and exposes globals", "[vm]") {
   REQUIRE(foundX->value == "10");
 }
 
+TEST_CASE("Debug run stop-on-start pauses before the first instruction", "[vm]") {
+  ngl::core::Engine engine;
+  ngl::core::DebugSnapshot paused;
+  ngl::core::DebugOptions options;
+  options.stopOnStart = true;
+  std::ostringstream output;
+
+  const auto result = engine.runDebug("нехай x це 10.\nнаписати x.\n", output, options,
+                                      [&paused](const ngl::core::DebugSnapshot &snapshot) {
+                                        paused = snapshot;
+                                        return ngl::core::DebugCommand::Stop;
+                                      });
+
+  REQUIRE(result.status == ngl::core::RunStatus::Stopped);
+  REQUIRE(paused.line == 1);
+  REQUIRE(output.str().empty());
+}
+
 TEST_CASE("Debug run step sentence advances to the next source line", "[vm]") {
   ngl::core::Engine engine;
   std::vector<int> pausedLines;
@@ -346,7 +364,8 @@ TEST_CASE("Local slots are reused only when values are no longer live", "[vm]") 
                "  нехай beta це beta додати 1.\nкінець.\nприклад.\n",
                output);
   REQUIRE(result.status == ngl::core::RunStatus::Error);
-  REQUIRE(output == "1\n");
+  REQUIRE(output.empty());
+  REQUIRE(result.diagnostics.front().message.find("Невідоме ім'я") != std::string::npos);
 }
 
 TEST_CASE("Local slot reuse preserves parameters and loop-carried values", "[vm]") {
@@ -1293,4 +1312,130 @@ TEST_CASE("REPL session remembers names and waits for a block", "[vm]") {
   result = engine.evaluate("кінець.", session, stream);
   REQUIRE(result.status == ngl::core::RunStatus::Ok);
   REQUIRE(stream.str() == "5\nтак\n");
+}
+
+TEST_CASE("Nested loops with the same counter stay independent", "[vm]") {
+  std::string output;
+  auto result = run("для кожного i від 1 до 2\n"
+                    "  для кожного i від 7 до 7\n"
+                    "    написати i.\n"
+                    "  кінець.\n"
+                    "  написати i.\n"
+                    "кінець.\n",
+                    output);
+  REQUIRE(result.status == ngl::core::RunStatus::Ok);
+  REQUIRE(output == "7\n1\n7\n2\n");
+
+  result = run("дія тест дає\n"
+               "  для кожного i від 1 до 2\n"
+               "    для кожного i від 1 до 2\n"
+               "      написати i.\n"
+               "    кінець.\n"
+               "  кінець.\n"
+               "кінець.\n"
+               "тест.\n",
+               output);
+  REQUIRE(result.status == ngl::core::RunStatus::Ok);
+  REQUIRE(output == "1\n2\n1\n2\n");
+
+  result = run("для кожного i від 1 до 1\n"
+               "  написати i.\n"
+               "кінець.\n"
+               "для кожного i від 4 до 4\n"
+               "  написати i.\n"
+               "кінець.\n",
+               output);
+  REQUIRE(result.status == ngl::core::RunStatus::Ok);
+  REQUIRE(output == "1\n4\n");
+}
+
+TEST_CASE("A new name is not visible in its own initializer", "[vm]") {
+  std::string output;
+  const auto result = run("дія тест дає\n"
+                          "  нехай x це x.\n"
+                          "кінець.\n"
+                          "тест.\n",
+                          output);
+  REQUIRE(result.status == ngl::core::RunStatus::Error);
+  REQUIRE(result.diagnostics.front().message.find("Невідоме ім'я") != std::string::npos);
+  REQUIRE(output.empty());
+
+  const auto global = run("нехай x це x.\n", output);
+  REQUIRE(global.status == ngl::core::RunStatus::Error);
+  REQUIRE(global.diagnostics.front().message.find("Невідоме ім'я") != std::string::npos);
+}
+
+TEST_CASE("Read conversion applies only to a direct assignment", "[vm]") {
+  std::string output;
+  std::istringstream directInput("42\nтак\n");
+  const auto direct = run("нехай число це прочитати.\n"
+                          "нехай прапор це прочитати.\n"
+                          "написати число.\n"
+                          "написати прапор.\n",
+                          output, &directInput);
+  REQUIRE(direct.status == ngl::core::RunStatus::Ok);
+  REQUIRE(output == "42\nтак\n");
+
+  output.clear();
+  std::istringstream compoundInput("42\n");
+  const auto compound = run("нехай число це прочитати додати 0.\n"
+                            "написати число.\n",
+                            output, &compoundInput);
+  REQUIRE(compound.status == ngl::core::RunStatus::Ok);
+  REQUIRE(output == "420\n");
+}
+
+TEST_CASE("Step into pauses inside the called action", "[vm]") {
+  ngl::core::Engine engine;
+  bool entered = false;
+  ngl::core::DebugOptions options;
+  options.stopOnStart = true;
+  std::ostringstream output;
+  const auto result =
+    engine.runDebug("дія внутрішня дає\n"
+                    "  написати 1.\n"
+                    "кінець.\n"
+                    "внутрішня.\n",
+                    output, options, [&entered](const ngl::core::DebugSnapshot &snapshot) {
+                      if (snapshot.line == 2 && snapshot.stack.size() >= 2) {
+                        entered = true;
+                        return ngl::core::DebugCommand::Stop;
+                      }
+                      return ngl::core::DebugCommand::StepInto;
+                    });
+  REQUIRE(result.status == ngl::core::RunStatus::Stopped);
+  REQUIRE(entered);
+}
+
+TEST_CASE("Rejected action keeps the hoist diagnostic and does not run", "[vm]") {
+  std::string output;
+  const auto result = run("дія довжина дає\n"
+                          "  написати 1.\n"
+                          "кінець.\n"
+                          "написати 2.\n",
+                          output);
+  REQUIRE(result.status == ngl::core::RunStatus::Error);
+  REQUIRE(output.empty());
+  REQUIRE(result.diagnostics.front().message.find("вбудованою") != std::string::npos);
+}
+
+TEST_CASE("Declaration uses the token span and ignores the exclusive end", "[vm]") {
+  ngl::core::Engine engine;
+  const std::string source = "нехай альфа це 1. нехай бета це 2.\n";
+  const auto inside = engine.declaration(source, 1, 8);
+  REQUIRE(inside.has_value());
+  REQUIRE(inside->name == "альфа");
+  REQUIRE_FALSE(engine.declaration(source, 1, 13).has_value());
+  const auto beta = engine.declaration(source, 1, 27);
+  REQUIRE(beta.has_value());
+  REQUIRE(beta->name == "бета");
+}
+
+TEST_CASE("Formatter reports invalid UTF-8", "[vm]") {
+  ngl::core::Engine engine;
+  const std::string source("\xff", 1);
+  const auto formatted = engine.format(source);
+  REQUIRE(formatted.status == ngl::core::RunStatus::Error);
+  REQUIRE_FALSE(formatted.diagnostics.empty());
+  REQUIRE(formatted.diagnostics.front().message.find("UTF-8") != std::string::npos);
 }

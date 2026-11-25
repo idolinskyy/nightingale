@@ -17,6 +17,15 @@ struct Local {
   std::string name;
   std::string key;
   std::uint32_t slot = 0;
+  bool visible = true;
+  bool shadow = false;
+  int activeLoop = -1;
+};
+
+struct GlobalBinding {
+  bool visible = true;
+  bool shadow = false;
+  int activeLoop = -1;
 };
 
 struct LoopJumps {
@@ -160,6 +169,7 @@ public:
     if (previousGlobals != nullptr) {
       program_.globalNames = *previousGlobals;
     }
+    globalBindings_.resize(program_.globalNames.size());
     if (previousFieldSymbols != nullptr) {
       program_.fieldSymbols = *previousFieldSymbols;
     }
@@ -192,6 +202,7 @@ private:
   bool inFunction_ = false;
   Chunk *chunk_ = nullptr;
   std::vector<Local> locals_;
+  std::vector<GlobalBinding> globalBindings_;
   std::uint32_t localCount_ = 0;
   int tempSerial_ = 0;
   std::vector<LoopJumps> loops_;
@@ -301,60 +312,194 @@ private:
     program_.functions.push_back(std::move(function));
   }
 
-  std::uint32_t declareTemp() {
-    const std::string name = "$межа" + std::to_string(tempSerial_);
-    ++tempSerial_;
-    if (inFunction_) {
-      Local local;
-      local.name = name;
-      local.key = name;
-      local.slot = localCount_;
-      locals_.push_back(local);
-      rememberLocal(localCount_, name);
-      const std::uint32_t slot = localCount_;
-      ++localCount_;
-      return slot;
+  [[nodiscard]] bool localHidden(std::size_t index) const {
+    const std::string &key = locals_[index].key;
+    for (std::size_t later = index + 1; later < locals_.size(); ++later) {
+      if (locals_[later].visible && locals_[later].key == key) {
+        return true;
+      }
     }
+    return false;
+  }
+
+  [[nodiscard]] bool globalHidden(std::size_t index) const {
+    if (index >= program_.globalNames.size()) {
+      return true;
+    }
+    if (index < globalBindings_.size() && !globalBindings_[index].visible) {
+      return true;
+    }
+    const std::string &name = program_.globalNames[index];
+    if (name.empty() || name.front() == '$') {
+      return true;
+    }
+    const std::string key = nounKey(name);
+    for (std::size_t later = index + 1; later < program_.globalNames.size(); ++later) {
+      if (later < globalBindings_.size() && !globalBindings_[later].visible) {
+        continue;
+      }
+      const std::string &other = program_.globalNames[later];
+      if (other.empty() || other.front() == '$') {
+        continue;
+      }
+      if (nounKey(other) == key) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  [[nodiscard]] Local *findLocal(const std::string &key) {
+    for (std::size_t index = locals_.size(); index-- > 0;) {
+      if (locals_[index].visible && !localHidden(index) && locals_[index].key == key) {
+        return &locals_[index];
+      }
+    }
+    return nullptr;
+  }
+
+  [[nodiscard]] int findGlobal(const std::string &key) const {
+    for (std::size_t index = program_.globalNames.size(); index-- > 0;) {
+      if (!globalHidden(index) && nounKey(program_.globalNames[index]) == key) {
+        return static_cast<int>(index);
+      }
+    }
+    return -1;
+  }
+
+  std::uint32_t pushLocal(const std::string &name, const std::string &key, bool visible,
+                          bool shadow, int activeLoop) {
+    Local local;
+    local.name = name;
+    local.key = key;
+    local.slot = localCount_;
+    local.visible = visible;
+    local.shadow = shadow;
+    local.activeLoop = activeLoop;
+    locals_.push_back(local);
+    rememberLocal(localCount_, name);
+    const std::uint32_t slot = localCount_;
+    ++localCount_;
+    return slot;
+  }
+
+  std::uint32_t pushGlobal(const std::string &name, bool visible, bool shadow, int activeLoop) {
     program_.globalNames.push_back(name);
+    GlobalBinding binding;
+    binding.visible = visible;
+    binding.shadow = shadow;
+    binding.activeLoop = activeLoop;
+    globalBindings_.push_back(binding);
     return static_cast<std::uint32_t>(program_.globalNames.size() - 1);
   }
 
-  std::uint32_t declareName(const std::string &name, int line, int column) {
+  void noteReserved(const std::string &name, int line, int column) {
     const std::string key = nounKey(name);
     if (isBuiltinKey(key)) {
       fail(line, column, "«" + name + "» є вбудованою назвою.");
     }
-    const int function = findFunction(name);
-    if (function >= 0) {
+    if (findFunction(name) >= 0) {
       fail(line, column, "Назва «" + name + "» уже є дією.");
     }
+  }
+
+  std::uint32_t declareTemp() {
+    const std::string name = "$межа" + std::to_string(tempSerial_);
+    ++tempSerial_;
     if (inFunction_) {
-      for (const Local &local : locals_) {
-        if (local.key == key) {
-          return local.slot;
+      return pushLocal(name, name, true, false, -1);
+    }
+    return pushGlobal(name, true, false, -1);
+  }
+
+  std::uint32_t declareName(const std::string &name, int line, int column) {
+    noteReserved(name, line, column);
+    const std::string key = nounKey(name);
+    if (inFunction_) {
+      if (Local *existing = findLocal(key)) {
+        return existing->slot;
+      }
+      return pushLocal(name, key, true, false, -1);
+    }
+    const int existing = findGlobal(key);
+    if (existing >= 0) {
+      return static_cast<std::uint32_t>(existing);
+    }
+    return pushGlobal(name, true, false, -1);
+  }
+
+  std::uint32_t declareLoopCounter(const std::string &name, int line, int column, int depth) {
+    noteReserved(name, line, column);
+    const std::string key = nounKey(name);
+    if (inFunction_) {
+      if (Local *existing = findLocal(key)) {
+        if (existing->activeLoop >= 0) {
+          return pushLocal(name, key, true, true, depth);
+        }
+        existing->activeLoop = depth;
+        return existing->slot;
+      }
+      return pushLocal(name, key, true, false, depth);
+    }
+    const int existing = findGlobal(key);
+    if (existing >= 0) {
+      GlobalBinding &binding = globalBindings_[static_cast<std::size_t>(existing)];
+      if (binding.activeLoop >= 0) {
+        return pushGlobal(name, true, true, depth);
+      }
+      binding.activeLoop = depth;
+      return static_cast<std::uint32_t>(existing);
+    }
+    return pushGlobal(name, true, false, depth);
+  }
+
+  void releaseLoop(int depth) {
+    if (inFunction_) {
+      std::erase_if(
+        locals_, [depth](const Local &local) { return local.shadow && local.activeLoop == depth; });
+      for (Local &local : locals_) {
+        if (local.activeLoop == depth) {
+          local.activeLoop = -1;
         }
       }
-      Local local;
-      local.name = name;
-      local.key = key;
-      local.slot = localCount_;
-      locals_.push_back(local);
-      rememberLocal(localCount_, name);
-      const std::uint32_t slot = localCount_;
-      ++localCount_;
-      return slot;
+      return;
     }
-    for (std::size_t index = 0; index < program_.globalNames.size(); ++index) {
-      const std::string &global = program_.globalNames[index];
-      if (!global.empty() && global.front() == '$') {
+    for (GlobalBinding &binding : globalBindings_) {
+      if (binding.activeLoop != depth) {
         continue;
       }
-      if (nounKey(global) == key) {
-        return static_cast<std::uint32_t>(index);
+      if (binding.shadow) {
+        binding.visible = false;
       }
+      binding.activeLoop = -1;
+      binding.shadow = false;
     }
-    program_.globalNames.push_back(name);
-    return static_cast<std::uint32_t>(program_.globalNames.size() - 1);
+  }
+
+  [[nodiscard]] static std::uint32_t readMode(const std::string &name) {
+    const std::string folded = lowerUtf8(name);
+    if (folded.find("число") != std::string::npos ||
+        folded.find("кількість") != std::string::npos ||
+        folded.find("індекс") != std::string::npos || folded.find("номер") != std::string::npos) {
+      return 1;
+    }
+    if (folded.find("так") != std::string::npos || folded.find("ні") != std::string::npos ||
+        folded.find("логіч") != std::string::npos || folded.find("прапор") != std::string::npos) {
+      return 2;
+    }
+    return 0;
+  }
+
+  [[nodiscard]] bool bareRead(const Expr *expr) {
+    if (expr == nullptr) {
+      return false;
+    }
+    if (expr->kind != ExprKind::Name && !(expr->kind == ExprKind::Call && expr->kids.empty())) {
+      return false;
+    }
+    const Binding binding = lookup(expr->text);
+    return binding.kind == BindingKind::Native &&
+           binding.index == static_cast<std::uint32_t>(NativeId::Read);
   }
 
   [[nodiscard]] Binding lookup(const std::string &name) {
@@ -373,7 +518,11 @@ private:
       const Local *exact = nullptr;
       const Local *fuzzy = nullptr;
       int fuzzyCount = 0;
-      for (const Local &local : locals_) {
+      for (std::size_t index = 0; index < locals_.size(); ++index) {
+        const Local &local = locals_[index];
+        if (!local.visible || localHidden(index)) {
+          continue;
+        }
         if (matchesExact(local.name)) {
           exact = &local;
         } else if (matchesKey(local.name)) {
@@ -397,7 +546,7 @@ private:
     int globalFuzzyCount = 0;
     for (std::size_t index = 0; index < program_.globalNames.size(); ++index) {
       const std::string &global = program_.globalNames[index];
-      if (!global.empty() && global.front() == '$') {
+      if (globalHidden(index)) {
         continue;
       }
       if (matchesExact(global)) {
@@ -548,7 +697,11 @@ private:
     };
     Binding result;
     if (inFunction_) {
-      for (const Local &local : locals_) {
+      for (std::size_t index = 0; index < locals_.size(); ++index) {
+        const Local &local = locals_[index];
+        if (!local.visible || localHidden(index)) {
+          continue;
+        }
         const int matches = matchesStem(local.name);
         if (matches != 0) {
           if (matches > 1 || result.kind != BindingKind::Missing) {
@@ -563,7 +716,7 @@ private:
     }
     for (std::size_t index = 0; index < program_.globalNames.size(); ++index) {
       const std::string &global = program_.globalNames[index];
-      const int matches = !global.empty() && global.front() != '$' ? matchesStem(global) : 0;
+      const int matches = globalHidden(index) ? 0 : matchesStem(global);
       if (matches != 0) {
         if (matches > 1 || result.kind != BindingKind::Missing) {
           return Binding{BindingKind::Ambiguous, 0, 0, name};
@@ -720,8 +873,40 @@ private:
   }
 
   void compileLet(const Stmt &statement) {
-    const std::uint32_t slot = declareName(statement.name, statement.line, statement.column);
-    compileExpr(statement.expr.get());
+    noteReserved(statement.name, statement.line, statement.column);
+    const std::string key = nounKey(statement.name);
+    const bool read = bareRead(statement.expr.get());
+    std::uint32_t slot = 0;
+    std::optional<std::size_t> revealLocal;
+    std::optional<std::size_t> revealGlobal;
+    if (inFunction_) {
+      if (Local *existing = findLocal(key)) {
+        slot = existing->slot;
+      } else {
+        slot = pushLocal(statement.name, key, false, false, -1);
+        revealLocal = locals_.size() - 1;
+      }
+    } else {
+      const int existing = findGlobal(key);
+      if (existing >= 0) {
+        slot = static_cast<std::uint32_t>(existing);
+      } else {
+        slot = pushGlobal(statement.name, false, false, -1);
+        revealGlobal = globalBindings_.size() - 1;
+      }
+    }
+    if (read) {
+      emit(Op::CallNative, static_cast<std::uint32_t>(NativeId::Read), readMode(statement.name),
+           statement.line, statement.column);
+    } else {
+      compileExpr(statement.expr.get());
+    }
+    if (revealLocal.has_value()) {
+      locals_[*revealLocal].visible = true;
+    }
+    if (revealGlobal.has_value()) {
+      globalBindings_[*revealGlobal].visible = true;
+    }
     emitStore(slot, statement.line, statement.column);
   }
 
@@ -790,13 +975,15 @@ private:
 
   void compileFor(const Stmt &statement) {
     const bool functionScope = inFunction_;
-    const std::uint32_t varSlot = declareName(statement.name, statement.line, statement.column);
-    const std::uint32_t endSlot = declareTemp();
     compileExpr(statement.expr.get());
-    emit(functionScope ? Op::StoreLocal : Op::StoreGlobal, varSlot, 0, statement.line,
-         statement.column);
     compileExpr(statement.expr2.get());
+    const int depth = static_cast<int>(loops_.size());
+    const std::uint32_t varSlot =
+      declareLoopCounter(statement.name, statement.line, statement.column, depth);
+    const std::uint32_t endSlot = declareTemp();
     emit(functionScope ? Op::StoreLocal : Op::StoreGlobal, endSlot, 0, statement.line,
+         statement.column);
+    emit(functionScope ? Op::StoreLocal : Op::StoreGlobal, varSlot, 0, statement.line,
          statement.column);
 
     const auto start = static_cast<std::uint32_t>(chunk_->code.size());
@@ -825,12 +1012,20 @@ private:
     for (const auto jump : loops_.back().breaks) {
       patch(jump);
     }
+    releaseLoop(depth);
     loops_.pop_back();
   }
 
   void compileFunc(const Stmt &statement) {
     const int index = findFunction(statement.name);
     if (index < 0) {
+      const bool reported =
+        std::any_of(diagnostics_.begin(), diagnostics_.end(), [&](const Diagnostic &diagnostic) {
+          return diagnostic.line == statement.line && diagnostic.column == statement.column;
+        });
+      if (!reported) {
+        fail(statement.line, statement.column, "Дію «" + statement.name + "» не зібрано.");
+      }
       return;
     }
     inFunction_ = true;

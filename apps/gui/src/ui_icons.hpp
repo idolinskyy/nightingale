@@ -14,11 +14,14 @@ inline QIcon lucideIcon(const char *name, const QPalette &palette, int size = 20
     return {};
   }
 
-  auto pixmapFor = [&](const QColor &color) {
+  auto pixmapFor = [&](const QColor &color) -> QPixmap {
     file.seek(0);
     QByteArray svg = file.readAll();
     svg.replace("currentColor", color.name(QColor::HexRgb).toUtf8());
     QSvgRenderer renderer(svg);
+    if (!renderer.isValid()) {
+      return {};
+    }
     QPixmap pixmap(size, size);
     pixmap.fill(Qt::transparent);
     QPainter painter(&pixmap);
@@ -27,8 +30,11 @@ inline QIcon lucideIcon(const char *name, const QPalette &palette, int size = 20
     return pixmap;
   };
 
-  QIcon icon;
   const QPixmap normal = pixmapFor(palette.color(QPalette::WindowText));
+  if (normal.isNull()) {
+    return {};
+  }
+  QIcon icon;
   icon.addPixmap(normal, QIcon::Normal, QIcon::Off);
   icon.addPixmap(normal, QIcon::Normal, QIcon::On);
   icon.addPixmap(normal, QIcon::Active, QIcon::Off);

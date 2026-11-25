@@ -132,6 +132,10 @@ namespace {
     }
     return std::format("{}  argc {}", instruction.a, instruction.b);
   case Op::CallNative: {
+    if (instruction.a == static_cast<std::uint32_t>(NativeId::Read)) {
+      const char *mode = instruction.b == 1 ? "число" : instruction.b == 2 ? "логічне" : "текст";
+      return std::format("{}  прочитати  {}", instruction.a, mode);
+    }
     const char *name =
       instruction.a == static_cast<std::uint32_t>(NativeId::Length)       ? "довжина"
       : instruction.a == static_cast<std::uint32_t>(NativeId::Read)       ? "прочитати"

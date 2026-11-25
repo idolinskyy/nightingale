@@ -327,6 +327,7 @@ private:
       } else if (command == DebugCommand::StepInto) {
         stepMode_ = StepMode::Into;
         stepLine_ = instruction.line;
+        stepDepth_ = frames_.size();
       } else {
         stepMode_ = StepMode::Continue;
       }
@@ -344,7 +345,8 @@ private:
     }
     const bool changedLine = stepMode_ == StepMode::Sentence
                                ? instruction.line != stepLine_ && frames_.size() == stepDepth_
-                               : stepMode_ == StepMode::Into && instruction.line != stepLine_;
+                               : stepMode_ == StepMode::Into &&
+                                   (instruction.line != stepLine_ || frames_.size() != stepDepth_);
     if (!breakpoint && !changedLine) {
       return false;
     }
@@ -363,6 +365,7 @@ private:
     } else if (command == DebugCommand::StepInto) {
       stepMode_ = StepMode::Into;
       stepLine_ = instruction.line;
+      stepDepth_ = frames_.size();
     } else {
       stepMode_ = StepMode::Continue;
     }
@@ -507,6 +510,21 @@ private:
           frames_.back().localInitialized[instruction.a] = true;
         }
       } else {
+        const bool ready = instruction.a < frames_.back().localInitialized.size() &&
+                           frames_.back().localInitialized[instruction.a];
+        if (!ready) {
+          std::string name;
+          const Chunk *loaded = frames_.back().chunk;
+          if (loaded != nullptr && instruction.a < loaded->localNames.size()) {
+            name = loaded->localNames[instruction.a];
+          }
+          if (!name.empty() && name.front() == '$') {
+            name.clear();
+          }
+          fail(instruction,
+               name.empty() ? "Значення ще не задано." : "Значення «" + name + "» ще не задано.");
+          return;
+        }
         push(frames_.back().locals[instruction.a]);
       }
       return;
@@ -809,6 +827,37 @@ private:
   }
 
   void callNative(const Instruction &instruction) {
+    if (instruction.a == static_cast<std::uint32_t>(NativeId::Read)) {
+      std::string line;
+      Value result;
+      result.kind = ValueKind::String;
+      if (input_ != nullptr && std::getline(*input_, line)) {
+        if (instruction.b == 1) {
+          try {
+            std::size_t used = 0;
+            const double value = std::stod(line, &used);
+            if (used == line.size() && std::isfinite(value)) {
+              result.kind = ValueKind::Number;
+              result.number = value;
+              push(result);
+              return;
+            }
+          } catch (const std::exception &) {
+          }
+        } else if (instruction.b == 2) {
+          const std::string foldedLine = lowerUtf8(line);
+          if (foldedLine == "так" || foldedLine == "ні") {
+            result.kind = ValueKind::Bool;
+            result.flag = foldedLine == "так";
+            push(result);
+            return;
+          }
+        }
+        result.text = std::move(line);
+      }
+      push(std::move(result));
+      return;
+    }
     std::vector<Value> args(instruction.b);
     for (std::uint32_t index = instruction.b; index-- > 0;) {
       args[index] = pop(instruction);
@@ -870,73 +919,6 @@ private:
       Value result;
       result.kind = ValueKind::Number;
       result.number = number;
-      push(std::move(result));
-      return;
-    }
-    if (instruction.a == static_cast<std::uint32_t>(NativeId::Read)) {
-      if (!args.empty()) {
-        fail(instruction, "«прочитати» не приймає аргументів.");
-        return;
-      }
-      std::string line;
-      Value result;
-      result.kind = ValueKind::String;
-      if (input_ != nullptr && std::getline(*input_, line)) {
-        std::string targetName;
-        if (!frames_.empty()) {
-          Frame &frame = frames_.back();
-          if (frame.ip < frame.chunk->code.size()) {
-            const Instruction &next = frame.chunk->code[frame.ip];
-            if (next.op == Op::StoreGlobal && next.a < program_.globalNames.size()) {
-              targetName = program_.globalNames[next.a];
-            } else if (next.op == Op::StoreLocal && frame.chunk == &program_.main) {
-              if (next.a < frame.locals.size()) {
-                targetName = next.a < frame.chunk->localNames.size()
-                               ? frame.chunk->localNames[next.a]
-                               : std::string{};
-              }
-            } else if (next.op == Op::StoreLocal && next.a < frame.chunk->localNames.size()) {
-              targetName = frame.chunk->localNames[next.a];
-            }
-          }
-        }
-        const std::string folded = lowerUtf8(targetName);
-        const bool numeric = folded.find("число") != std::string::npos ||
-                             folded.find("кількість") != std::string::npos ||
-                             folded.find("індекс") != std::string::npos ||
-                             folded.find("номер") != std::string::npos;
-        const bool boolean =
-          folded.find("так") != std::string::npos || folded.find("ні") != std::string::npos ||
-          folded.find("логіч") != std::string::npos || folded.find("прапор") != std::string::npos;
-        if (numeric) {
-          try {
-            std::size_t used = 0;
-            const double value = std::stod(line, &used);
-            if (used == line.size() && std::isfinite(value)) {
-              result.kind = ValueKind::Number;
-              result.number = value;
-              push(result);
-              return;
-            }
-          } catch (...) {
-          }
-        } else if (boolean) {
-          const std::string foldedLine = lowerUtf8(line);
-          if (foldedLine == "так") {
-            result.kind = ValueKind::Bool;
-            result.flag = true;
-            push(result);
-            return;
-          }
-          if (foldedLine == "ні") {
-            result.kind = ValueKind::Bool;
-            result.flag = false;
-            push(result);
-            return;
-          }
-        }
-        result.text = std::move(line);
-      }
       push(std::move(result));
       return;
     }

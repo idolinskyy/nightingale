@@ -1,10 +1,13 @@
 find_package(Qt6 REQUIRED COMPONENTS Widgets Concurrent Svg)
 
-qt_add_executable(gui_app src/main.cpp)
+add_library(gui_icons OBJECT resources/icons.qrc)
+set_target_properties(gui_icons PROPERTIES
+    AUTORCC ON
+    AUTOMOC OFF
+    AUTOUIC OFF)
+target_link_libraries(gui_icons PUBLIC Qt6::Core)
 
-qt_add_resources(gui_app "icons"
-    PREFIX "/"
-    FILES "resources/icons.qrc")
+qt_add_executable(gui_app src/main.cpp)
 
 qt_add_resources(gui_app "samples"
     PREFIX "/"
@@ -20,6 +23,7 @@ set_target_properties(gui_app PROPERTIES
 )
 
 target_link_libraries(gui_app PRIVATE
+    gui_icons
     nightingale::Core
     Qt6::Widgets
     Qt6::Concurrent

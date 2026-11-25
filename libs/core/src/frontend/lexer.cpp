@@ -175,7 +175,7 @@ Token make(TokenKind kind, std::string text, int line, int column, const Cursor 
   return token;
 }
 
-void scanNumber(Cursor &cursor, std::vector<Token> &tokens) {
+void scanNumber(Cursor &cursor, std::vector<Token> &tokens, std::vector<Diagnostic> &diagnostics) {
   const int line = cursor.line;
   const int column = cursor.column;
   std::string lexeme;
@@ -194,6 +194,8 @@ void scanNumber(Cursor &cursor, std::vector<Token> &tokens) {
   try {
     tokens.push_back(make(TokenKind::Number, lexeme, line, column, cursor, std::stod(lexeme)));
   } catch (const std::exception &) {
+    diagnostics.push_back(Diagnostic{"Число «" + lexeme + "» не вміщується.", line, column,
+                                     SourceSpan{line, column, cursor.line, cursor.column}});
     tokens.push_back(make(TokenKind::Number, lexeme, line, column, cursor, 0));
   }
 }
@@ -407,7 +409,7 @@ LexResult lex(std::string_view source) {
     const int column = cursor.column;
     const char32_t current = peek(cursor);
     if (isDigit(current)) {
-      scanNumber(cursor, result.tokens);
+      scanNumber(cursor, result.tokens, result.diagnostics);
       continue;
     }
     if (current == U'«' || current == U'"') {

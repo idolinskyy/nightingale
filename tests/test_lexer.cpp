@@ -87,3 +87,9 @@ TEST_CASE("Lexer records exclusive source ends for Unicode and multiword tokens"
   REQUIRE(comparison.endColumn == 10);
   REQUIRE(result.tokens.back().endColumn == result.tokens.back().column);
 }
+
+TEST_CASE("Lexer reports a number that does not fit", "[lexer]") {
+  const auto result = ngl::core::lex("нехай x це " + std::string(400, '9') + ".");
+  REQUIRE_FALSE(result.diagnostics.empty());
+  REQUIRE(result.diagnostics.front().message.find("не вміщується") != std::string::npos);
+}

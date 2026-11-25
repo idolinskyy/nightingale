@@ -62,12 +62,6 @@ public:
               setTextCursor(cursor);
             });
     connect(this, &QPlainTextEdit::blockCountChanged, this, [this] { updateGutterWidth(); });
-    connect(this, &QPlainTextEdit::textChanged, this, [this] {
-      if (!symbols_.empty()) {
-        symbols_.clear();
-        updateCompletionModel();
-      }
-    });
     connect(this, &QPlainTextEdit::updateRequest, this, [this](const QRect &rect, int delta) {
       if (delta != 0) {
         lineNumbers_->scroll(0, delta);
@@ -408,12 +402,15 @@ public:
     completionModel_->sort(0, Qt::AscendingOrder);
   }
 
+  static QTextDocument::FindFlags textSearchFlags(bool backward = false) {
+    return backward ? QTextDocument::FindBackward : QTextDocument::FindFlags{};
+  }
+
   bool findText(const QString &text, bool backward = false) {
     if (text.isEmpty()) {
       return false;
     }
-    const QTextDocument::FindFlags flags =
-      backward ? QTextDocument::FindBackward : QTextDocument::FindFlags{};
+    const QTextDocument::FindFlags flags = textSearchFlags(backward);
     if (find(text, flags)) {
       return true;
     }

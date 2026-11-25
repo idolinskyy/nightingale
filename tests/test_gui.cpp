@@ -4,13 +4,17 @@
 #include "../apps/gui/src/recent_files.hpp"
 #include "../apps/gui/src/run_program.hpp"
 #include "../apps/gui/src/source_checker.hpp"
+#include "../apps/gui/src/ui_icons.hpp"
 
 #include <catch2/catch_test_macros.hpp>
 
 #include <QApplication>
 #include <QEventLoop>
+#include <QFile>
 #include <QFontInfo>
 #include <QGuiApplication>
+#include <QIcon>
+#include <QPixmap>
 #include <QSemaphore>
 #include <QTemporaryDir>
 #include <QTextBlock>
@@ -126,6 +130,21 @@ TEST_CASE("Code editor underlines source spans using Unicode code point columns"
   REQUIRE(editor.lineNumberAreaWidth() > initialWidth);
 }
 
+TEST_CASE("Lucide SVG icons are packaged and render", "[gui]") {
+  qputenv("QT_QPA_PLATFORM", "offscreen");
+  int argc = 1;
+  char applicationName[] = "icon-test";
+  char *argv[] = {applicationName, nullptr};
+  QApplication application(argc, argv);
+
+  REQUIRE(QFile::exists(QStringLiteral(":/icons/save.svg")));
+  const QIcon icon = lucideIcon("save", QApplication::palette());
+  const QPixmap pixmap = icon.pixmap(20, 20);
+  REQUIRE_FALSE(pixmap.isNull());
+  REQUIRE(pixmap.width() == 20);
+  REQUIRE(pixmap.height() == 20);
+}
+
 TEST_CASE("Line number gutter draws visible numbers and follows font size", "[gui]") {
   qputenv("QT_QPA_PLATFORM", "offscreen");
   int argc = 1;
@@ -211,6 +230,14 @@ TEST_CASE("Editor completion uses engine declarations and preserves action param
   REQUIRE_FALSE(labels.contains(QStringLiteral("шириною")));
   REQUIRE_FALSE(labels.contains(QStringLiteral("local")));
   editor.insertPlainText(QStringLiteral("x"));
+  labels.clear();
+  for (int row = 0; row < model->rowCount(); ++row) {
+    labels.push_back(model->item(row)->text());
+  }
+  REQUIRE(labels.contains(QStringLiteral("нехай")));
+  REQUIRE(labels.contains(QStringLiteral("глобальне")));
+  REQUIRE(labels.contains(QStringLiteral("площа з шириною та висотою")));
+  editor.setCompletionData(engine.keywords(), {});
   labels.clear();
   for (int row = 0; row < model->rowCount(); ++row) {
     labels.push_back(model->item(row)->text());

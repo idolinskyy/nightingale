@@ -69,9 +69,6 @@ std::optional<Symbol> Engine::declaration(std::string_view source, int line, int
       selected = &token;
       break;
     }
-    if (name && token.line == line && token.endLine == line && token.endColumn == column) {
-      selected = &token;
-    }
   }
   if (selected == nullptr) {
     return std::nullopt;

@@ -15,7 +15,6 @@
 #include <QFileDialog>
 #include <QFont>
 #include <QFutureWatcher>
-#include <QInputDialog>
 #include <QKeySequence>
 #include <QLabel>
 #include <QLineEdit>
@@ -25,7 +24,6 @@
 #include <QMessageBox>
 #include <QPalette>
 #include <QPlainTextEdit>
-#include <QRegularExpression>
 #include <QSplitter>
 #include <QStatusBar>
 #include <QStyle>
@@ -114,7 +112,13 @@ public:
     auto *outputPanel = new QWidget(this);
     auto *outputLayout = new QVBoxLayout(outputPanel);
     outputLayout->setContentsMargins(0, 0, 0, 0);
-    outputLayout->addWidget(output_);
+    outputLayout->addWidget(output_, 1);
+    input_ = new QPlainTextEdit(outputPanel);
+    input_->setObjectName(QStringLiteral("programInput"));
+    input_->setPlaceholderText(QStringLiteral("Введення"));
+    input_->setFont(defaultEditorFont());
+    input_->setFixedHeight(72);
+    outputLayout->addWidget(input_);
 
     bottomTabs_ = new QTabWidget(this);
     bottomTabs_->setObjectName(QStringLiteral("bottomTabs"));
@@ -133,35 +137,30 @@ public:
 
     auto *openAction = new QAction(QStringLiteral("Відкрити"), this);
     openAction->setShortcut(QKeySequence::Open);
-    openAction->setIcon(lucideIcon("folder-open", palette()));
+    assignIcon(openAction, "folder-open");
     auto *saveAction = new QAction(QStringLiteral("Зберегти"), this);
     saveAction->setShortcut(QKeySequence::Save);
-    saveAction->setIcon(lucideIcon("save", palette()));
+    assignIcon(saveAction, "save");
     auto *saveAsAction = new QAction(QStringLiteral("Зберегти як…"), this);
     saveAsAction->setShortcut(QKeySequence::SaveAs);
-    saveAsAction->setIcon(lucideIcon("save", palette()));
+    assignIcon(saveAsAction, "save");
     runAction_ = new QAction(QStringLiteral("Запустити"), this);
-    runAction_->setShortcut(Qt::Key_F5);
-    runAction_->setIcon(lucideIcon("play", palette()));
+    assignIcon(runAction_, "play");
     debugRunAction_ = new QAction(QStringLiteral("Налагодити"), this);
     debugRunAction_->setShortcut(Qt::Key_F6);
-    debugRunAction_->setIcon(lucideIcon("bug", palette()));
+    assignIcon(debugRunAction_, "bug");
     stopAction_ = new QAction(QStringLiteral("Зупинити"), this);
     stopAction_->setShortcut(QKeySequence(Qt::SHIFT | Qt::Key_F5));
-    stopAction_->setIcon(lucideIcon("square", palette()));
-    stopAction_->setEnabled(false);
+    assignIcon(stopAction_, "square");
     debugContinueAction_ = new QAction(QStringLiteral("Продовжити"), this);
-    debugContinueAction_->setShortcut(Qt::Key_F5);
-    debugContinueAction_->setIcon(lucideIcon("play", palette()));
-    debugContinueAction_->setEnabled(false);
+    assignIcon(debugContinueAction_, "play");
     debugStepAction_ = new QAction(QStringLiteral("Крок речення"), this);
     debugStepAction_->setShortcut(Qt::Key_F10);
-    debugStepAction_->setIcon(lucideIcon("step-forward", palette()));
-    debugStepAction_->setEnabled(false);
+    assignIcon(debugStepAction_, "step-forward");
     debugIntoAction_ = new QAction(QStringLiteral("Крок усередину"), this);
     debugIntoAction_->setShortcut(Qt::Key_F11);
-    debugIntoAction_->setIcon(lucideIcon("step-forward", palette()));
-    debugIntoAction_->setEnabled(false);
+    assignIcon(debugIntoAction_, "step-forward");
+    setExecutionUi(false, false);
 
     auto *fileMenu = menuBar()->addMenu(QStringLiteral("Файл"));
     fileMenu->addAction(openAction);
@@ -170,22 +169,21 @@ public:
     fileMenu->addAction(saveAction);
     fileMenu->addAction(saveAsAction);
     fileMenu->addSeparator();
-    auto *exitAction = fileMenu->addAction(lucideIcon("square", palette()), QStringLiteral("Вийти"),
-                                           this, &QWidget::close);
-    (void)exitAction;
+    auto *exitAction = fileMenu->addAction(QStringLiteral("Вийти"), this, &QWidget::close);
+    assignIcon(exitAction, "square");
     auto *editMenu = menuBar()->addMenu(QStringLiteral("Редагування"));
     auto *findAction = editMenu->addAction(QStringLiteral("Знайти"));
     findAction->setShortcut(QKeySequence::Find);
-    findAction->setIcon(lucideIcon("search", palette()));
-    replaceAction_ =
-      editMenu->addAction(lucideIcon("replace", palette()), QStringLiteral("Знайти й замінити"));
+    assignIcon(findAction, "search");
+    replaceAction_ = editMenu->addAction(QStringLiteral("Знайти й замінити"));
     replaceAction_->setShortcut(QKeySequence(Qt::CTRL | Qt::Key_H));
+    assignIcon(replaceAction_, "replace");
     auto *formatAction = editMenu->addAction(QStringLiteral("Форматувати"));
     formatAction->setShortcut(QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_I));
-    formatAction->setIcon(lucideIcon("paintbrush", palette()));
+    assignIcon(formatAction, "paintbrush");
     auto *declarationAction = editMenu->addAction(QStringLiteral("Перейти до оголошення"));
     declarationAction->setShortcut(QKeySequence(Qt::Key_F12));
-    declarationAction->setIcon(lucideIcon("book-open", palette()));
+    assignIcon(declarationAction, "book-open");
     auto *runMenu = menuBar()->addMenu(QStringLiteral("Виконання"));
     runMenu->addAction(runAction_);
     runMenu->addAction(debugRunAction_);
@@ -195,10 +193,12 @@ public:
     runMenu->addAction(debugStepAction_);
     runMenu->addAction(debugIntoAction_);
     auto *settingsMenu = menuBar()->addMenu(QStringLiteral("Налаштування"));
-    auto *settingsAction =
-      settingsMenu->addAction(lucideIcon("settings", palette()), QStringLiteral("Налаштування…"));
+    auto *settingsAction = settingsMenu->addAction(QStringLiteral("Налаштування…"));
+    assignIcon(settingsAction, "settings");
 
     auto *toolbar = addToolBar(QStringLiteral("Дії"));
+    toolbar->setToolButtonStyle(Qt::ToolButtonIconOnly);
+    toolbar->setIconSize(QSize(20, 20));
     toolbar->addAction(openAction);
     toolbar->addAction(saveAction);
     toolbar->addAction(runAction_);
@@ -209,6 +209,8 @@ public:
     toolbar->addAction(debugIntoAction_);
 
     searchBar_ = addToolBar(QStringLiteral("Пошук"));
+    searchBar_->setToolButtonStyle(Qt::ToolButtonIconOnly);
+    searchBar_->setIconSize(QSize(18, 18));
     searchBar_->setMovable(false);
     searchInput_ = new QLineEdit(searchBar_);
     searchInput_->setPlaceholderText(QStringLiteral("Знайти"));
@@ -217,16 +219,16 @@ public:
     replaceInput_->setObjectName(QStringLiteral("replaceInput"));
     replaceInput_->setPlaceholderText(QStringLiteral("Замінити на"));
     searchBar_->addWidget(replaceInput_);
-    auto *previousMatch =
-      searchBar_->addAction(lucideIcon("chevron-up", palette()), QStringLiteral("Попередній збіг"));
-    auto *nextMatch = searchBar_->addAction(lucideIcon("chevron-down", palette()),
-                                            QStringLiteral("Наступний збіг"));
-    replaceOneAction_ =
-      searchBar_->addAction(lucideIcon("replace", palette()), QStringLiteral("Замінити"));
-    replaceAllAction_ =
-      searchBar_->addAction(lucideIcon("repeat-2", palette()), QStringLiteral("Замінити всі"));
-    auto *closeSearch =
-      searchBar_->addAction(lucideIcon("x", palette()), QStringLiteral("Закрити пошук"));
+    auto *previousMatch = searchBar_->addAction(QStringLiteral("Попередній збіг"));
+    assignIcon(previousMatch, "chevron-up");
+    auto *nextMatch = searchBar_->addAction(QStringLiteral("Наступний збіг"));
+    assignIcon(nextMatch, "chevron-down");
+    replaceOneAction_ = searchBar_->addAction(QStringLiteral("Замінити"));
+    assignIcon(replaceOneAction_, "replace");
+    replaceAllAction_ = searchBar_->addAction(QStringLiteral("Замінити всі"));
+    assignIcon(replaceAllAction_, "repeat-2");
+    auto *closeSearch = searchBar_->addAction(QStringLiteral("Закрити пошук"));
+    assignIcon(closeSearch, "x");
     searchBar_->hide();
 
     cursorLabel_ = new QLabel(QStringLiteral("Рядок 1, стовпець 1"), this);
@@ -277,8 +279,6 @@ public:
     connect(debugIntoAction_, &QAction::triggered, this,
             [this] { sendDebugCommand(ngl::core::DebugCommand::StepInto); });
     connect(editor_, &QPlainTextEdit::textChanged, this, [this] {
-      editor_->setDiagnostics({});
-      errors_->clear();
       if (!loading_) {
         dirty_ = true;
         updateTitle();
@@ -361,77 +361,6 @@ private:
     }));
   }
 
-  QString prepareReadInput(const QString &source) {
-    QString input;
-    QRegularExpression letRead(
-      QStringLiteral("нехай\\s+([^\\n.]+?)\\s+це\\s+прочитати(?!\\s+файл)"),
-      QRegularExpression::InvertedGreedinessOption);
-    QRegularExpressionMatchIterator matches = letRead.globalMatch(source);
-    while (matches.hasNext()) {
-      const QRegularExpressionMatch match = matches.next();
-      const QString name = match.captured(1).trimmed();
-      const QString folded = name.toLower();
-      QString line;
-      if (folded.contains(QStringLiteral("число")) ||
-          folded.contains(QStringLiteral("кількість")) ||
-          folded.contains(QStringLiteral("індекс")) || folded.contains(QStringLiteral("номер"))) {
-        bool ok = false;
-        const double value = QInputDialog::getDouble(this, QStringLiteral("Введення"),
-                                                     QStringLiteral("Значення для «%1»:").arg(name),
-                                                     0.0, -1e100, 1e100, 15, &ok);
-        if (!ok) {
-          line.clear();
-        } else {
-          line = QString::number(value, 'g', 15);
-        }
-      } else if (folded.contains(QStringLiteral("так")) || folded.contains(QStringLiteral("ні")) ||
-                 folded.contains(QStringLiteral("логіч")) ||
-                 folded.contains(QStringLiteral("прапор"))) {
-        bool ok = false;
-        const QString value = QInputDialog::getItem(
-          this, QStringLiteral("Введення"), QStringLiteral("Значення для «%1»:").arg(name),
-          {QStringLiteral("так"), QStringLiteral("ні")}, 0, false, &ok);
-        line = ok ? value : QString();
-      } else {
-        bool ok = false;
-        line = QInputDialog::getText(this, QStringLiteral("Введення"),
-                                     QStringLiteral("Значення для «%1»:").arg(name),
-                                     QLineEdit::Normal, QString(), &ok);
-        if (!ok) {
-          line.clear();
-        }
-      }
-      input += line;
-      input += QLatin1Char('\n');
-    }
-
-    QRegularExpression standalone(QStringLiteral("\\bпрочитати\\b(?!\\s+файл)"));
-    int letCount = 0;
-    QRegularExpression letCounter(
-      QStringLiteral("нехай\\s+[^\\n.]+?\\s+це\\s+прочитати(?!\\s+файл)"));
-    auto letMatches = letCounter.globalMatch(source);
-    while (letMatches.hasNext()) {
-      letMatches.next();
-      ++letCount;
-    }
-    int allCount = 0;
-    auto reads = standalone.globalMatch(source);
-    while (reads.hasNext()) {
-      reads.next();
-      ++allCount;
-    }
-    while (allCount > letCount) {
-      bool ok = false;
-      const QString line = QInputDialog::getText(this, QStringLiteral("Введення"),
-                                                 QStringLiteral("Наступний рядок введення:"),
-                                                 QLineEdit::Normal, QString(), &ok);
-      input += ok ? line : QString();
-      input += QLatin1Char('\n');
-      --allCount;
-    }
-    return input;
-  }
-
   void replaceCurrent() {
     const QString find = searchInput_->text();
     if (find.isEmpty()) {
@@ -446,7 +375,7 @@ private:
       }
       cursor = editor_->textCursor();
     }
-    if (cursor.selectedText().compare(find, Qt::CaseInsensitive) == 0) {
+    if (cursor.selectedText() == find) {
       cursor.insertText(replaceInput_->text());
       editor_->setTextCursor(cursor);
       if (!editor_->findText(find, false)) {
@@ -466,7 +395,7 @@ private:
     cursor.movePosition(QTextCursor::Start);
     int count = 0;
     while (true) {
-      cursor = editor_->document()->find(find, cursor);
+      cursor = editor_->document()->find(find, cursor, CodeEditor::textSearchFlags(false));
       if (cursor.isNull()) {
         break;
       }
@@ -547,6 +476,34 @@ private:
     }
   }
 
+  void assignIcon(QAction *action, const char *name) {
+    action->setProperty("lucide", QString::fromLatin1(name));
+    action->setIcon(lucideIcon(name, palette()));
+  }
+
+  void refreshActionIcons() {
+    for (QAction *action : findChildren<QAction *>()) {
+      const QByteArray name = action->property("lucide").toString().toLatin1();
+      if (!name.isEmpty()) {
+        action->setIcon(lucideIcon(name.constData(), palette()));
+      }
+    }
+  }
+
+  void setExecutionUi(bool running, bool debugging) {
+    running_ = running;
+    runAction_->setEnabled(!running);
+    debugRunAction_->setEnabled(!running);
+    stopAction_->setEnabled(running);
+    const bool stepping = running && debugging;
+    debugContinueAction_->setEnabled(stepping);
+    debugStepAction_->setEnabled(stepping);
+    debugIntoAction_->setEnabled(stepping);
+    runAction_->setShortcut(runAction_->isEnabled() ? QKeySequence(Qt::Key_F5) : QKeySequence());
+    debugContinueAction_->setShortcut(debugContinueAction_->isEnabled() ? QKeySequence(Qt::Key_F5)
+                                                                        : QKeySequence());
+  }
+
   void applyWindowTheme(const WindowThemeSettings &theme) {
     QPalette palette = QApplication::palette();
     palette.setColor(QPalette::Window, theme.window);
@@ -568,6 +525,7 @@ private:
     palette.setColor(QPalette::Dark, theme.button.darker(130));
     palette.setColor(QPalette::Shadow, theme.button.darker(150));
     QApplication::setPalette(palette);
+    refreshActionIcons();
   }
 
   void updateTitle() {
@@ -583,9 +541,10 @@ private:
 
   void updateCursor() {
     const QTextCursor cursor = editor_->textCursor();
-    cursorLabel_->setText(QStringLiteral("Рядок %1, стовпець %2")
-                            .arg(cursor.blockNumber() + 1)
-                            .arg(cursor.positionInBlock() + 1));
+    const int column =
+      static_cast<int>(cursor.block().text().left(cursor.positionInBlock()).toUcs4().size()) + 1;
+    cursorLabel_->setText(
+      QStringLiteral("Рядок %1, стовпець %2").arg(cursor.blockNumber() + 1).arg(column));
   }
 
   bool confirmDiscard() {
@@ -724,17 +683,11 @@ private:
     output_->clear();
     errors_->clear();
     debugValues_->clear();
-    running_ = true;
-    runAction_->setEnabled(false);
-    debugRunAction_->setEnabled(false);
-    stopAction_->setEnabled(true);
-    debugContinueAction_->setEnabled(true);
-    debugStepAction_->setEnabled(true);
-    debugIntoAction_->setEnabled(true);
+    setExecutionUi(true, true);
     statusLabel_->setText(QStringLiteral("Налагодження…"));
 
     const std::string source = editor_->toPlainText().toStdString();
-    const std::string input = prepareReadInput(QString::fromStdString(source)).toStdString();
+    const std::string input = input_->toPlainText().toStdString();
     ngl::core::DebugOptions options;
     for (const int line : editor_->breakpoints()) {
       options.breakpoints.push_back(line);
@@ -758,9 +711,8 @@ private:
           }
           shared->debugCondition.notify_all();
           std::unique_lock<std::mutex> lock(shared->mutex);
-          shared->debugCondition.wait(lock, [&shared, this] {
-            return shared->debugCommandHandled || stop_.load();
-          });
+          shared->debugCondition.wait(
+            lock, [&shared, this] { return shared->debugCommandHandled || stop_.load(); });
           if (stop_.load()) {
             shared->debugPaused = false;
             return ngl::core::DebugCommand::Stop;
@@ -789,12 +741,10 @@ private:
     shownOutput_.clear();
     output_->clear();
     errors_->clear();
-    running_ = true;
-    runAction_->setEnabled(false);
-    stopAction_->setEnabled(true);
+    setExecutionUi(true, false);
     statusLabel_->setText(QStringLiteral("Виконується…"));
     const std::string source = editor_->toPlainText().toStdString();
-    const std::string input = prepareReadInput(QString::fromStdString(source)).toStdString();
+    const std::string input = input_->toPlainText().toStdString();
     auto shared = shared_;
     timer_->start();
     worker_ = std::thread([shared, source, input, this] {
@@ -843,13 +793,7 @@ private:
       return;
     }
     timer_->stop();
-    running_ = false;
-    runAction_->setEnabled(true);
-    stopAction_->setEnabled(false);
-    debugContinueAction_->setEnabled(false);
-    debugStepAction_->setEnabled(false);
-    debugIntoAction_->setEnabled(false);
-    debugRunAction_->setEnabled(true);
+    setExecutionUi(false, false);
     const bool changed = checker_->revision() != runningRevision_;
     if (!changed) {
       showDiagnostics(diagnostics);
@@ -926,6 +870,7 @@ private:
 
   CodeEditor *editor_ = nullptr;
   QPlainTextEdit *output_ = nullptr;
+  QPlainTextEdit *input_ = nullptr;
   QTabWidget *bottomTabs_ = nullptr;
   QListWidget *errors_ = nullptr;
   QListWidget *debugValues_ = nullptr;

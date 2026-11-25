@@ -1,22 +1,22 @@
 <!DOCTYPE RCC>
 <RCC version="1.0">
-  <qresource prefix="/">
-    <file>icons/folder-open.svg</file>
-    <file>icons/save.svg</file>
-    <file>icons/play.svg</file>
-    <file>icons/bug.svg</file>
-    <file>icons/square.svg</file>
-    <file>icons/step-forward.svg</file>
-    <file>icons/settings.svg</file>
-    <file>icons/search.svg</file>
-    <file>icons/chevron-up.svg</file>
-    <file>icons/chevron-down.svg</file>
-    <file>icons/x.svg</file>
-    <file>icons/paintbrush.svg</file>
-    <file>icons/file-plus.svg</file>
-    <file>icons/book-open.svg</file>
-    <file>icons/square-terminal.svg</file>
-    <file>icons/replace.svg</file>
-    <file>icons/repeat-2.svg</file>
+  <qresource prefix="/icons">
+    <file alias="folder-open.svg">icons/folder-open.svg</file>
+    <file alias="save.svg">icons/save.svg</file>
+    <file alias="play.svg">icons/play.svg</file>
+    <file alias="bug.svg">icons/bug.svg</file>
+    <file alias="square.svg">icons/square.svg</file>
+    <file alias="step-forward.svg">icons/step-forward.svg</file>
+    <file alias="settings.svg">icons/settings.svg</file>
+    <file alias="search.svg">icons/search.svg</file>
+    <file alias="chevron-up.svg">icons/chevron-up.svg</file>
+    <file alias="chevron-down.svg">icons/chevron-down.svg</file>
+    <file alias="x.svg">icons/x.svg</file>
+    <file alias="paintbrush.svg">icons/paintbrush.svg</file>
+    <file alias="file-plus.svg">icons/file-plus.svg</file>
+    <file alias="book-open.svg">icons/book-open.svg</file>
+    <file alias="square-terminal.svg">icons/square-terminal.svg</file>
+    <file alias="replace.svg">icons/replace.svg</file>
+    <file alias="repeat-2.svg">icons/repeat-2.svg</file>
   </qresource>
 </RCC>

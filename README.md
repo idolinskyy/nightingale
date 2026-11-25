@@ -274,10 +274,11 @@ example, after `нехай число це 7.`, standalone `число` yields `
 `.слв` files, run on a background thread, stop, an output pane, and an error
 list that moves the cursor to the reported line. The editor checks changed text
 without executing it and updates the error list. The window starts with the
-language features example. Each `прочитати` call opens a dialog for one input line;
-there is no separate input pane. Names containing `число`, `кількість`, `індекс`, or
-`номер` use a number dialog; boolean-looking names use a `так`/`ні` choice; all others
-use a text dialog. The
+language features example. Under the output pane there is an input field. Its
+lines are the stream for `прочитати`; an empty field and the end of that stream
+yield empty text. A direct `нехай число це прочитати` still becomes a number,
+and `нехай прапор це прочитати` a boolean, because the compiler records that
+mode. A larger expression keeps the line as text. The
 editor calls the same `Engine` as the command. Debug mode is available through
 “Налагодити” or `nightingale --налагоджувати file.slv --точка 12`. While paused,
 continue, step to the next sentence, step into an action, globals, locals, and the
