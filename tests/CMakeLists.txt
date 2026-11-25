@@ -1,26 +1,22 @@
-include(FetchContent)
-
-set(NIGHTINGALE_CATCH2_SOURCE "${PROJECT_SOURCE_DIR}/.deps/catch2-src")
-if(NOT FETCHCONTENT_SOURCE_DIR_CATCH2 AND EXISTS "${NIGHTINGALE_CATCH2_SOURCE}/CMakeLists.txt")
-    set(FETCHCONTENT_SOURCE_DIR_CATCH2 "${NIGHTINGALE_CATCH2_SOURCE}")
+find_package(Catch2 3 CONFIG QUIET)
+if(NOT Catch2_FOUND)
+    include(FetchContent)
+    FetchContent_Declare(
+        Catch2
+        GIT_REPOSITORY https://github.com/catchorg/Catch2.git
+        GIT_TAG v3.5.2
+        GIT_SHALLOW TRUE
+        SYSTEM)
+    FetchContent_MakeAvailable(Catch2)
+    foreach(catch_target IN ITEMS Catch2 Catch2WithMain)
+        if(TARGET ${catch_target})
+            target_compile_options(${catch_target} PRIVATE
+                $<$<CXX_COMPILER_ID:MSVC>:/w>
+                $<$<OR:$<CXX_COMPILER_ID:Clang>,$<CXX_COMPILER_ID:AppleClang>,$<CXX_COMPILER_ID:GNU>>:-w>)
+            set_target_properties(${catch_target} PROPERTIES COMPILE_WARNING_AS_ERROR OFF)
+        endif()
+    endforeach()
 endif()
-
-FetchContent_Declare(
-    Catch2
-    GIT_REPOSITORY https://github.com/catchorg/Catch2.git
-    GIT_TAG v3.5.2
-    GIT_SHALLOW TRUE
-    SYSTEM)
-FetchContent_MakeAvailable(Catch2)
-
-foreach(catch_target IN ITEMS Catch2 Catch2WithMain)
-    if(TARGET ${catch_target})
-        target_compile_options(${catch_target} PRIVATE
-            $<$<CXX_COMPILER_ID:MSVC>:/w>
-            $<$<OR:$<CXX_COMPILER_ID:Clang>,$<CXX_COMPILER_ID:AppleClang>,$<CXX_COMPILER_ID:GNU>>:-w>)
-        set_target_properties(${catch_target} PROPERTIES COMPILE_WARNING_AS_ERROR OFF)
-    endif()
-endforeach()
 
 add_executable(unit_tests
     test_lexer.cpp

@@ -4,26 +4,49 @@
 #include "internal/program.hpp"
 
 #include <atomic>
+#include <filesystem>
 #include <iosfwd>
 #include <string>
 #include <string_view>
+#include <system_error>
 #include <vector>
 
 namespace ngl::core {
+
+struct IncludeSite {
+  std::string from;
+  int line = 1;
+  std::string path;
+};
 
 struct CompileResult {
   bool ok = false;
   bool incomplete = false;
   std::vector<Diagnostic> diagnostics;
   std::vector<Symbol> symbols;
+  std::vector<IncludeSite> includeSites;
   CompiledProgram program;
 };
+
+[[nodiscard]] inline std::string canonicalFilePath(std::string_view path) {
+  if (path.empty()) {
+    return {};
+  }
+  std::error_code error;
+  const std::filesystem::path raw{std::string(path)};
+  const auto canonical = std::filesystem::weakly_canonical(raw, error);
+  if (!error) {
+    return canonical.string();
+  }
+  return std::filesystem::absolute(raw).lexically_normal().string();
+}
 
 [[nodiscard]] CompileResult compileSource(std::string_view source,
                                           const std::vector<CompiledFunction> *previousFunctions,
                                           const std::vector<std::string> *previousGlobals,
                                           const std::vector<std::string> *previousFieldSymbols,
-                                          bool echo, bool allowIncomplete);
+                                          bool echo, bool allowIncomplete,
+                                          std::string_view entryPath = {});
 
 [[nodiscard]] std::string disassemble(const CompiledProgram &program);
 

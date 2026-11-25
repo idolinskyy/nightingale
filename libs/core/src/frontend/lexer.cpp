@@ -67,21 +67,37 @@ void skipSpaceAndComments(Cursor &cursor, std::vector<Diagnostic> &diagnostics) 
   static const std::unordered_map<std::u32string, TokenKind> table = [] {
     std::unordered_map<std::u32string, TokenKind> map;
     const std::pair<const char *, TokenKind> entries[] = {
-      {"нехай", TokenKind::Let},       {"це", TokenKind::Is},
-      {"якщо", TokenKind::If},         {"тоді", TokenKind::Then},
-      {"інакше", TokenKind::Else},     {"кінець", TokenKind::EndBlock},
-      {"поки", TokenKind::While},      {"для", TokenKind::For},
-      {"кожного", TokenKind::Each},    {"від", TokenKind::From},
-      {"до", TokenKind::To},           {"дія", TokenKind::Action},
-      {"з", TokenKind::With},          {"та", TokenKind::AndAlso},
-      {"дає", TokenKind::Gives},       {"повернути", TokenKind::Return},
-      {"зупинити", TokenKind::Break},  {"далі", TokenKind::Continue},
-      {"прибрати", TokenKind::Remove}, {"написати", TokenKind::Print},
-      {"список", TokenKind::List},     {"елемент", TokenKind::Element},
-      {"так", TokenKind::True},        {"ні", TokenKind::False},
-      {"порожнє", TokenKind::Empty},   {"і", TokenKind::And},
-      {"або", TokenKind::Or},          {"не", TokenKind::Not},
-      {"додати", TokenKind::Add},      {"відняти", TokenKind::Sub},
+      {"нехай", TokenKind::Let},
+      {"це", TokenKind::Is},
+      {"якщо", TokenKind::If},
+      {"тоді", TokenKind::Then},
+      {"інакше", TokenKind::Else},
+      {"кінець", TokenKind::EndBlock},
+      {"поки", TokenKind::While},
+      {"для", TokenKind::For},
+      {"кожного", TokenKind::Each},
+      {"від", TokenKind::From},
+      {"до", TokenKind::To},
+      {"дія", TokenKind::Action},
+      {"з", TokenKind::With},
+      {"та", TokenKind::AndAlso},
+      {"дає", TokenKind::Gives},
+      {"повернути", TokenKind::Return},
+      {"зупинити", TokenKind::Break},
+      {"далі", TokenKind::Continue},
+      {"прибрати", TokenKind::Remove},
+      {"написати", TokenKind::Print},
+      {"включити", TokenKind::Include},
+      {"список", TokenKind::List},
+      {"елемент", TokenKind::Element},
+      {"так", TokenKind::True},
+      {"ні", TokenKind::False},
+      {"порожнє", TokenKind::Empty},
+      {"і", TokenKind::And},
+      {"або", TokenKind::Or},
+      {"не", TokenKind::Not},
+      {"додати", TokenKind::Add},
+      {"відняти", TokenKind::Sub},
       {"дорівнює", TokenKind::Equal},
     };
     for (const auto &[word, kind] : entries) {
@@ -420,6 +436,8 @@ std::string tokenName(TokenKind kind) {
     return "«прибрати»";
   case TokenKind::Print:
     return "«написати»";
+  case TokenKind::Include:
+    return "«включити»";
   case TokenKind::List:
     return "«список»";
   case TokenKind::Element:
@@ -537,7 +555,8 @@ const std::unordered_map<std::string, int> &highlightWords() {
       "на",        "більша",    "більший",  "більше",  "менша",     "менший",    "менше",
       "за",        "ніж",       "зупинити", "далі",    "порожнє",   "елемент",   "прибрати",
       "кількість", "текст",     "число",    "довжина", "прочитати", "запис",     "поле",
-      "поля",      "літера",    "модуль",   "остача",  "округлити", "записати",  "зараз"};
+      "включити",  "поля",      "літера",   "модуль",  "остача",    "округлити", "записати",
+      "зараз"};
     for (const char *entry : entries) {
       map.emplace(lowerUtf8(entry), 1);
     }

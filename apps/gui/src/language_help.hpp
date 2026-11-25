@@ -42,6 +42,7 @@ public:
     addTopic(language, QStringLiteral("написати"), QStringLiteral("print"));
     addTopic(language, QStringLiteral("прочитати"), QStringLiteral("read"));
     addTopic(language, QStringLiteral("Дії"), QStringLiteral("actions"));
+    addTopic(language, QStringLiteral("Кілька файлів"), QStringLiteral("include"));
     addTopic(language, QStringLiteral("Оператори"), QStringLiteral("operators"));
     addTopic(language, QStringLiteral("Списки"), QStringLiteral("lists"));
     addTopic(language, QStringLiteral("Записи"), QStringLiteral("records"));
@@ -157,6 +158,7 @@ private:
       {QStringLiteral("написати"), QStringLiteral("print")},
       {QStringLiteral("прочитати"), QStringLiteral("read")},
       {QStringLiteral("дія"), QStringLiteral("actions")},
+      {QStringLiteral("включити"), QStringLiteral("include")},
       {QStringLiteral("повернути"), QStringLiteral("actions")},
       {QStringLiteral("дає"), QStringLiteral("actions")},
       {QStringLiteral("список"), QStringLiteral("lists")},
@@ -318,6 +320,17 @@ private:
 <code>текст</code>; <code>число</code>; <code>округлити</code>; <code>остача</code>;
 <code>абсолютне</code>; <code>зараз</code>.</p>
 
+<a name="include"></a><h2 id="include">Кілька файлів</h2>
+<pre>включити «фігури.слв».
+
+написати площа з 3 та 4.</pre>
+<p>Шлях у реченні <code>включити</code> відлічується від файлу, у якому це речення написане.
+У діалозі команди, коли тексту ще не збережено, шлях відлічується від поточної теки.
+Імена й дії включеного файлу видно далі по тексту. Однакове ім'я дії в двох файлах — помилка компіляції.
+Коло включень теж помилка: у повідомленні перелічено шлях. Байткод кожного файлу збирається окремо
+і зшивається перед виконанням. «Файл → Відкрити теку» показує список <code>.слв</code>.
+Запуск іде від поточного файлу. Помилка з іншого файлу відкриває його і ставить курсор.</p>
+
 <a name="operators"></a><h2 id="operators">Оператори</h2>
 <p>Від слабшого зв'язку до сильнішого:</p>
 <ol>
@@ -371,10 +384,13 @@ private:
 <a name="editor"></a><h2 id="editor">Редактор</h2>
 <p>Редактор підсвічує службові слова, знаки операторів, текст, коментарі, числа
 і латинські літери в іменах. Хвилясте підкреслення показує діагностику.
-Список помилок ставить курсор на відповідне місце. <code>F12</code> переходить до оголошення імені під курсором.
+Список помилок ставить курсор на відповідне місце. Помилка з іншого файлу відкриває його.
+<code>F12</code> переходить до оголошення імені під курсором.
 <code>Ctrl+F</code> шукає, <code>Ctrl+H</code> замінює, <code>Ctrl+Shift+I</code> вирівнює відступи й пробіли між словами,
 не змінюючи написання імен і не переписуючи знак на слово.</p>
-<p>«Файл → Приклади» відкриває добірку програм: арифметику, логіку, цикли, дії, списки, записи, текст і введення.
+<p>«Файл → Приклади» відкриває добірку програм: арифметику, логіку, цикли, дії, фігури,
+програму з <code>включити</code>, списки, записи, текст і введення.
+«Файл → Відкрити теку» показує файли <code>.слв</code> обраної теки списком біля тексту.
 Щойно відкритий приклад або файл ще не є зміненим текстом.</p>
 <p>Поле «Введення» під виводом є потоком <code>прочитати</code>.
 <code>F1</code> або «Довідка → Довідка за словом» відкриває цей текст на темі слова чи знака під курсором.

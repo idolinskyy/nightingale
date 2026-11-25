@@ -67,6 +67,7 @@ enum class StmtKind {
   While,
   For,
   Func,
+  Include,
   ExprStmt
 };
 

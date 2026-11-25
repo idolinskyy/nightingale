@@ -38,27 +38,29 @@ struct FormatResult {
 
 class Engine {
 public:
-  [[nodiscard]] RunResult check(std::string_view source) const;
+  [[nodiscard]] RunResult check(std::string_view source, std::string_view entryPath = {}) const;
   [[nodiscard]] std::vector<std::string> keywords() const;
   [[nodiscard]] FormatResult format(std::string_view source) const;
 
-  [[nodiscard]] std::optional<Symbol> declaration(std::string_view source, int line,
-                                                  int column) const;
+  [[nodiscard]] std::optional<Symbol> declaration(std::string_view source, int line, int column,
+                                                  std::string_view entryPath = {}) const;
 
   [[nodiscard]] RunResult run(std::string_view source, std::ostream &output,
                               const std::atomic<bool> *stop = nullptr,
-                              std::istream *input = nullptr) const;
+                              std::istream *input = nullptr, std::string_view entryPath = {}) const;
 
   [[nodiscard]] RunResult runDebug(std::string_view source, std::ostream &output,
                                    const DebugOptions &options, DebugCallback callback,
                                    const std::atomic<bool> *stop = nullptr,
-                                   std::istream *input = nullptr) const;
+                                   std::istream *input = nullptr,
+                                   std::string_view entryPath = {}) const;
 
   [[nodiscard]] RunResult evaluate(std::string_view line, Session &session, std::ostream &output,
                                    const std::atomic<bool> *stop = nullptr,
                                    std::istream *input = nullptr) const;
 
-  [[nodiscard]] RunResult disassemble(std::string_view source, std::ostream &output) const;
+  [[nodiscard]] RunResult disassemble(std::string_view source, std::ostream &output,
+                                      std::string_view entryPath = {}) const;
 };
 
 } // namespace ngl::core

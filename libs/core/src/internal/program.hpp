@@ -70,6 +70,7 @@ struct Instruction {
   int line = 1;
   int column = 1;
   SourceSpan span;
+  std::uint32_t file = 0;
 };
 
 enum class ConstKind { Empty, Bool, Number, String };
@@ -104,6 +105,7 @@ struct CompiledFunction {
   int arity = 0;
   Chunk chunk;
   std::uint32_t localCount = 0;
+  std::string origin;
 };
 
 struct CompiledProgram {
@@ -111,6 +113,7 @@ struct CompiledProgram {
   std::vector<CompiledFunction> functions;
   std::vector<std::string> globalNames;
   std::vector<std::string> fieldSymbols;
+  std::vector<std::string> files;
 };
 
 enum class ValueKind { Empty, Bool, Number, String, List, Record };

@@ -14,6 +14,8 @@ void printHelp() {
   std::println("  nightingale --налагоджувати файл [--точка рядок...] зупинити й оглянути стан");
   std::println("  nightingale                   діалог рядок за рядком");
   std::println("У діалозі «скасувати» відкидає незавершене речення.");
+  std::println(
+    "Речення «включити» бере шлях від файлу з цим реченням, а в діалозі — від поточної теки.");
 }
 
 std::string readFile(const std::string &path, std::string &error) {
@@ -45,7 +47,7 @@ int runFile(const std::string &path) {
     return 1;
   }
   ngl::core::Engine engine;
-  const auto result = engine.run(source, std::cout);
+  const auto result = engine.run(source, std::cout, nullptr, nullptr, path);
   printDiagnostics(result);
   return result.status == ngl::core::RunStatus::Ok ? 0 : 1;
 }
@@ -58,7 +60,7 @@ int disassembleFile(const std::string &path) {
     return 1;
   }
   ngl::core::Engine engine;
-  const auto result = engine.disassemble(source, std::cout);
+  const auto result = engine.disassemble(source, std::cout, path);
   printDiagnostics(result);
   return result.status == ngl::core::RunStatus::Ok ? 0 : 1;
 }
@@ -76,8 +78,11 @@ int debugFile(const std::string &path, const ngl::core::DebugOptions &options) {
   debugOptions.stopOnStart = true;
   std::string command;
   const auto result = engine.runDebug(
-    source, std::cout, debugOptions, [&command](const ngl::core::DebugSnapshot &snapshot) {
-      std::println("Пауза: рядок {}, стовпець {}", snapshot.line, snapshot.column);
+    source, std::cout, debugOptions,
+    [&command](const ngl::core::DebugSnapshot &snapshot) {
+      std::println("Пауза: {}рядок {}, стовпець {}",
+                   snapshot.path.empty() ? "" : snapshot.path + ", ", snapshot.line,
+                   snapshot.column);
       std::println("Значення:");
       for (const auto &variable : snapshot.globals) {
         std::println("  {}: {} ({})", variable.name, variable.value, variable.type);
@@ -108,7 +113,8 @@ int debugFile(const std::string &path, const ngl::core::DebugOptions &options) {
         }
         std::println("Команди: продовжити, крок, усередину, зупинити");
       }
-    });
+    },
+    nullptr, nullptr, path);
   printDiagnostics(result);
   return result.status == ngl::core::RunStatus::Ok ? 0 : 1;
 }

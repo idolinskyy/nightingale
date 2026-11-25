@@ -7,11 +7,10 @@
 #include <sstream>
 #include <string>
 
-[[nodiscard]] inline ngl::core::RunResult runEditorProgram(const std::string &source,
-                                                           const std::string &input,
-                                                           std::ostream &output,
-                                                           const std::atomic<bool> *stop) {
+[[nodiscard]] inline ngl::core::RunResult
+runEditorProgram(const std::string &source, const std::string &input, std::ostream &output,
+                 const std::atomic<bool> *stop, const std::string &entryPath = {}) {
   std::istringstream inputStream(input);
   ngl::core::Engine engine;
-  return engine.run(source, output, stop, &inputStream);
+  return engine.run(source, output, stop, &inputStream, entryPath);
 }

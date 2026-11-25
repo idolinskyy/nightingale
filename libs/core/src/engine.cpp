@@ -51,13 +51,14 @@ RunResult fromExec(const ExecResult &executed) {
 
 } // namespace
 
-RunResult Engine::check(std::string_view source) const {
-  return fromCompile(compileSource(source, nullptr, nullptr, nullptr, false, false));
+RunResult Engine::check(std::string_view source, std::string_view entryPath) const {
+  return fromCompile(compileSource(source, nullptr, nullptr, nullptr, false, false, entryPath));
 }
 
 std::vector<std::string> Engine::keywords() const { return completionWords(); }
 
-std::optional<Symbol> Engine::declaration(std::string_view source, int line, int column) const {
+std::optional<Symbol> Engine::declaration(std::string_view source, int line, int column,
+                                          std::string_view entryPath) const {
   const LexResult lexed = lex(source);
   const Token *selected = nullptr;
   for (const Token &token : lexed.tokens) {
@@ -73,7 +74,17 @@ std::optional<Symbol> Engine::declaration(std::string_view source, int line, int
   if (selected == nullptr) {
     return std::nullopt;
   }
-  const RunResult analyzed = check(source);
+  const std::string entry = canonicalFilePath(entryPath);
+  const CompileResult compiled =
+    compileSource(source, nullptr, nullptr, nullptr, false, false, entry);
+  const auto visibleInclude = [&](const std::string &path) {
+    for (const IncludeSite &site : compiled.includeSites) {
+      if (site.path == path && site.from == entry && site.line < line) {
+        return true;
+      }
+    }
+    return false;
+  };
   NameResolver names;
   const std::string folded = lowerUtf8(selected->text);
   const std::string key = nounKey(selected->text);
@@ -91,11 +102,15 @@ std::optional<Symbol> Engine::declaration(std::string_view source, int line, int
       const Symbol *exact = nullptr;
       const Symbol *candidate = nullptr;
       bool ambiguous = false;
-      for (const Symbol &symbol : analyzed.symbols) {
+      for (const Symbol &symbol : compiled.symbols) {
         const bool action = symbol.kind == SymbolKind::Action;
-        if ((group == 0 &&
-             (!symbol.local || !inScope(symbol.scope) || !before(symbol.declaration))) ||
-            (group == 1 && (symbol.local || action || !before(symbol.declaration))) ||
+        const bool otherFile = !symbol.path.empty() && symbol.path != entry;
+        if (otherFile && (symbol.local || !visibleInclude(symbol.path))) {
+          continue;
+        }
+        const bool declaredBefore = otherFile || before(symbol.declaration);
+        if ((group == 0 && (!symbol.local || !inScope(symbol.scope) || !declaredBefore)) ||
+            (group == 1 && (symbol.local || action || !declaredBefore)) ||
             (group == 2 && (symbol.local || !action))) {
           continue;
         }
@@ -145,8 +160,9 @@ std::optional<Symbol> Engine::declaration(std::string_view source, int line, int
 }
 
 RunResult Engine::run(std::string_view source, std::ostream &output, const std::atomic<bool> *stop,
-                      std::istream *input) const {
-  const CompileResult compiled = compileSource(source, nullptr, nullptr, nullptr, false, false);
+                      std::istream *input, std::string_view entryPath) const {
+  const CompileResult compiled =
+    compileSource(source, nullptr, nullptr, nullptr, false, false, entryPath);
   if (!compiled.ok) {
     return fromCompile(compiled);
   }
@@ -156,8 +172,10 @@ RunResult Engine::run(std::string_view source, std::ostream &output, const std::
 
 RunResult Engine::runDebug(std::string_view source, std::ostream &output,
                            const DebugOptions &options, DebugCallback callback,
-                           const std::atomic<bool> *stop, std::istream *input) const {
-  const CompileResult compiled = compileSource(source, nullptr, nullptr, nullptr, false, false);
+                           const std::atomic<bool> *stop, std::istream *input,
+                           std::string_view entryPath) const {
+  const CompileResult compiled =
+    compileSource(source, nullptr, nullptr, nullptr, false, false, entryPath);
   if (!compiled.ok) {
     return fromCompile(compiled);
   }
@@ -193,8 +211,10 @@ RunResult Engine::evaluate(std::string_view line, Session &session, std::ostream
   return result;
 }
 
-RunResult Engine::disassemble(std::string_view source, std::ostream &output) const {
-  const CompileResult compiled = compileSource(source, nullptr, nullptr, nullptr, false, false);
+RunResult Engine::disassemble(std::string_view source, std::ostream &output,
+                              std::string_view entryPath) const {
+  const CompileResult compiled =
+    compileSource(source, nullptr, nullptr, nullptr, false, false, entryPath);
   if (!compiled.ok) {
     return fromCompile(compiled);
   }

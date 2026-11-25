@@ -154,6 +154,7 @@ period. A block ends with `кінець`.
 - `для кожного ім'я від вираз до вираз` … `кінець.` (the range includes both ends)
 - `зупинити.` exits the nearest loop; `далі.` starts its next iteration
 - `дія ім'я з параметром та параметром дає` … `повернути вираз.` … `кінець.`
+- `включити «фігури.слв».` reads that file relative to the file which contains the sentence. A cycle is an error that lists the path. Names from the included file are visible after the sentence. The same action name in two files is a compile error.
 - call: `площа з 4 та 5`; `довжина тексту`; `прочитати`
 - list: `список з 1, 2 та 3`
 - list element: `елемент 1 у числах` (indices start at one)
@@ -276,11 +277,11 @@ example, after `нехай число це 7.`, standalone `число` yields `
 
 `nightingale-gui` is a Qt Widgets window: highlighting, open and save of
 `.слв` files, run on a background thread, stop, an output pane, and an error
-list that moves the cursor to the reported line. The editor checks changed text
+list that moves the cursor to the reported line. “Файл → Відкрити теку” shows the `.слв` files in that folder; opening one file lists the others beside the editor. Run starts from the current file, and an error in another file opens it and places the cursor. The editor checks changed text
 without executing it and updates the error list. The window starts with the
 language features example. “Файл → Приклади” opens the rest of the library in
-`examples`: arithmetic with signs, logic, loops, actions, lists, records, text,
-and input. A file or example just opened is not marked modified until the text
+`examples`: arithmetic with signs, logic, loops, actions, a shape library,
+a program that includes that library, lists, records, text, and input. A file or example just opened is not marked modified until the text
 actually differs from what was loaded. The open dialog lists `*.слв` files. Under the output pane there is an input field. Its
 lines are the stream for `прочитати`; an empty field and the end of that stream
 yield empty text. A direct `нехай число це прочитати` still becomes a number,
@@ -359,8 +360,9 @@ and `editor/fontSize`. Invalid stored values fall back to their defaults.
   `libhunspell-dev` and `hunspell-uk`.
 - Optional: clangd, clang-format, and clang-tidy.
 
-Catch2 v3.5.2 is fetched when tests are enabled. The first configuration needs
-network, or pass `-DFETCHCONTENT_SOURCE_DIR_CATCH2=/absolute/path/to/Catch2`.
+When tests are enabled, CMake uses an installed Catch2 3 (the `catch2` package
+on Debian and Ubuntu). If none is installed, v3.5.2 is downloaded into the
+build directory on the first configuration, which needs network.
 
 ## Build and test
 
@@ -414,7 +416,7 @@ the shared library at runtime.
 | --------------------------- | ------- | --------------------------------- |
 | `BUILD_APPS`                | ON      | Build the command                 |
 | `BUILD_GUI`                 | ON      | Build the editor                  |
-| `BUILD_TESTS`               | ON      | Fetch Catch2 and build tests      |
+| `BUILD_TESTS`               | ON      | Build tests with Catch2 3         |
 | `ENABLE_WARNINGS_AS_ERRORS` | OFF     | Fail on project warnings          |
 | `ENABLE_SANITIZERS`         | OFF     | Enable ASan and UBSan             |
 | `ENABLE_CLANG_TIDY`         | OFF     | Analyze project sources           |

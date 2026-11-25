@@ -6,6 +6,9 @@
 
 #include <algorithm>
 #include <cmath>
+#include <filesystem>
+#include <fstream>
+#include <iterator>
 #include <optional>
 #include <unordered_set>
 #include <utility>
@@ -157,12 +160,27 @@ std::uint32_t reuseLocalSlots(Chunk &chunk, std::uint32_t slotCount, std::uint32
   return used;
 }
 
+[[nodiscard]] bool readSourceFile(const std::filesystem::path &path, std::string &source) {
+  std::ifstream input(path, std::ios::binary);
+  if (!input) {
+    return false;
+  }
+  source.assign(std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>());
+  if (source.size() >= 3 && static_cast<unsigned char>(source[0]) == 0xEF &&
+      static_cast<unsigned char>(source[1]) == 0xBB &&
+      static_cast<unsigned char>(source[2]) == 0xBF) {
+    source.erase(0, 3);
+  }
+  return true;
+}
+
 class Compiler {
 public:
   Compiler(const std::vector<CompiledFunction> *previousFunctions,
            const std::vector<std::string> *previousGlobals,
-           const std::vector<std::string> *previousFieldSymbols, bool echo)
-      : echo_(echo) {
+           const std::vector<std::string> *previousFieldSymbols, bool echo,
+           std::string entryPath = {})
+      : echo_(echo), entryPath_(std::move(entryPath)) {
     if (previousFunctions != nullptr) {
       program_.functions = *previousFunctions;
     }
@@ -177,6 +195,12 @@ public:
   }
 
   CompileResult compile(const ProgramAst &ast) {
+    currentOrigin_ = entryPath_;
+    program_.files = {currentOrigin_};
+    currentFileId_ = 0;
+    if (!currentOrigin_.empty()) {
+      includeStack_.push_back(currentOrigin_);
+    }
     for (const auto &statement : ast.statements) {
       if (statement && statement->kind == StmtKind::Func) {
         hoist(*statement);
@@ -191,6 +215,8 @@ public:
     CompileResult result;
     result.program = std::move(program_);
     result.diagnostics = std::move(diagnostics_);
+    result.symbols = std::move(includedSymbols_);
+    result.includeSites = std::move(includeSites_);
     result.ok = result.diagnostics.empty();
     return result;
   }
@@ -200,6 +226,13 @@ private:
   std::vector<Diagnostic> diagnostics_;
   bool echo_ = false;
   bool inFunction_ = false;
+  std::string entryPath_;
+  std::string currentOrigin_;
+  std::uint32_t currentFileId_ = 0;
+  std::vector<std::string> includeStack_;
+  std::unordered_set<std::string> included_;
+  std::vector<Symbol> includedSymbols_;
+  std::vector<IncludeSite> includeSites_;
   Chunk *chunk_ = nullptr;
   std::vector<Local> locals_;
   std::vector<GlobalBinding> globalBindings_;
@@ -211,7 +244,9 @@ private:
 
   void fail(int line, int column, const std::string &message) {
     if (diagnostics_.size() < 20) {
-      diagnostics_.push_back(Diagnostic{message, line, column, currentSpan_});
+      Diagnostic diagnostic{message, line, column, currentSpan_};
+      diagnostic.path = currentOrigin_;
+      diagnostics_.push_back(std::move(diagnostic));
     }
   }
 
@@ -223,6 +258,7 @@ private:
     instruction.line = line;
     instruction.column = column;
     instruction.span = currentSpan_;
+    instruction.file = currentFileId_;
     chunk_->code.push_back(instruction);
     return static_cast<std::uint32_t>(chunk_->code.size() - 1);
   }
@@ -298,6 +334,12 @@ private:
     const int existing = findFunction(statement.name);
     if (existing >= 0) {
       CompiledFunction &function = program_.functions[static_cast<std::size_t>(existing)];
+      if (function.origin != currentOrigin_) {
+        const std::string where = function.origin.empty() ? "цій програмі" : function.origin;
+        fail(statement.line, statement.column,
+             "Дію «" + statement.name + "» уже оголошено у «" + where + "».");
+        return;
+      }
       function.name = statement.name;
       function.arity = static_cast<int>(statement.params.size());
       function.chunk = {};
@@ -307,6 +349,7 @@ private:
 
     CompiledFunction function;
     function.name = statement.name;
+    function.origin = currentOrigin_;
     function.key = key;
     function.arity = static_cast<int>(statement.params.size());
     program_.functions.push_back(std::move(function));
@@ -796,6 +839,82 @@ private:
     }
   }
 
+  void exposeInclude(const std::string &from, int line, const std::string &path) {
+    std::vector<IncludeSite> added;
+    added.push_back(IncludeSite{from, line, path});
+    for (const IncludeSite &site : includeSites_) {
+      if (site.path == from) {
+        added.push_back(IncludeSite{site.from, site.line, path});
+      }
+    }
+    includeSites_.insert(includeSites_.end(), added.begin(), added.end());
+  }
+
+  void compileInclude(const Stmt &statement) {
+    if (statement.name.empty()) {
+      fail(statement.line, statement.column, "Очікувався шлях до файлу.");
+      return;
+    }
+    const std::filesystem::path base = currentOrigin_.empty()
+                                         ? std::filesystem::current_path()
+                                         : std::filesystem::path(currentOrigin_).parent_path();
+    const std::string path = canonicalFilePath((base / statement.name).string());
+    if (std::find(includeStack_.begin(), includeStack_.end(), path) != includeStack_.end()) {
+      std::string chain;
+      for (const std::string &item : includeStack_) {
+        if (!chain.empty()) {
+          chain += " → ";
+        }
+        chain += item;
+      }
+      chain += " → ";
+      chain += path;
+      fail(statement.line, statement.column, "Коло включень: " + chain + ".");
+      return;
+    }
+    if (included_.contains(path)) {
+      fail(statement.line, statement.column, "Файл «" + path + "» уже включено.");
+      return;
+    }
+    std::string source;
+    if (!readSourceFile(std::filesystem::path(path), source)) {
+      fail(statement.line, statement.column, "Не вдалося відкрити файл «" + path + "».");
+      return;
+    }
+    included_.insert(path);
+    const ParseResult parsed = parse(source, false);
+    for (Diagnostic diagnostic : parsed.diagnostics) {
+      diagnostic.path = path;
+      if (diagnostics_.size() < 20) {
+        diagnostics_.push_back(std::move(diagnostic));
+      }
+    }
+    for (Symbol symbol : parsed.symbols) {
+      symbol.path = path;
+      includedSymbols_.push_back(std::move(symbol));
+    }
+    exposeInclude(currentOrigin_, statement.line, path);
+    const std::string parent = currentOrigin_;
+    const std::uint32_t parentFile = currentFileId_;
+    currentOrigin_ = path;
+    program_.files.push_back(path);
+    currentFileId_ = static_cast<std::uint32_t>(program_.files.size() - 1);
+    includeStack_.push_back(path);
+    for (const auto &nested : parsed.program.statements) {
+      if (nested && nested->kind == StmtKind::Func) {
+        hoist(*nested);
+      }
+    }
+    for (const auto &nested : parsed.program.statements) {
+      if (nested) {
+        compileStmt(*nested, true);
+      }
+    }
+    includeStack_.pop_back();
+    currentOrigin_ = parent;
+    currentFileId_ = parentFile;
+  }
+
   void compileStmt(const Stmt &statement, bool root) {
     const SpanScope span(currentSpan_, statement.span);
     switch (statement.kind) {
@@ -855,6 +974,13 @@ private:
         return;
       }
       compileFunc(statement);
+      break;
+    case StmtKind::Include:
+      if (!root) {
+        fail(statement.line, statement.column, "«включити» можна вживати лише на верхньому рівні.");
+        break;
+      }
+      compileInclude(statement);
       break;
     case StmtKind::ExprStmt:
       compileExpr(statement.expr.get());
@@ -1021,11 +1147,15 @@ private:
     if (index < 0) {
       const bool reported =
         std::any_of(diagnostics_.begin(), diagnostics_.end(), [&](const Diagnostic &diagnostic) {
-          return diagnostic.line == statement.line && diagnostic.column == statement.column;
+          return diagnostic.line == statement.line && diagnostic.column == statement.column &&
+                 diagnostic.path == currentOrigin_;
         });
       if (!reported) {
         fail(statement.line, statement.column, "Дію «" + statement.name + "» не зібрано.");
       }
+      return;
+    }
+    if (program_.functions[static_cast<std::size_t>(index)].origin != currentOrigin_) {
       return;
     }
     inFunction_ = true;
@@ -1487,20 +1617,35 @@ CompileResult compileSource(std::string_view source,
                             const std::vector<CompiledFunction> *previousFunctions,
                             const std::vector<std::string> *previousGlobals,
                             const std::vector<std::string> *previousFieldSymbols, bool echo,
-                            bool allowIncomplete) {
+                            bool allowIncomplete, std::string_view entryPath) {
+  const std::string entry = canonicalFilePath(entryPath);
   const ParseResult parsed = parse(source, allowIncomplete);
   if (parsed.incomplete) {
     CompileResult result;
     result.incomplete = true;
     result.diagnostics = parsed.diagnostics;
     result.symbols = parsed.symbols;
+    for (Diagnostic &diagnostic : result.diagnostics) {
+      diagnostic.path = entry;
+    }
+    for (Symbol &symbol : result.symbols) {
+      symbol.path = entry;
+    }
     return result;
   }
-  Compiler compiler(previousFunctions, previousGlobals, previousFieldSymbols, echo);
+  Compiler compiler(previousFunctions, previousGlobals, previousFieldSymbols, echo, entry);
   CompileResult result = compiler.compile(parsed.program);
+  std::vector<Symbol> included = std::move(result.symbols);
   result.symbols = parsed.symbols;
-  result.diagnostics.insert(result.diagnostics.end(), parsed.diagnostics.begin(),
-                            parsed.diagnostics.end());
+  for (Symbol &symbol : result.symbols) {
+    symbol.path = entry;
+  }
+  result.symbols.insert(result.symbols.end(), std::make_move_iterator(included.begin()),
+                        std::make_move_iterator(included.end()));
+  for (Diagnostic diagnostic : parsed.diagnostics) {
+    diagnostic.path = entry;
+    result.diagnostics.push_back(std::move(diagnostic));
+  }
   std::stable_sort(result.diagnostics.begin(), result.diagnostics.end(),
                    [](const Diagnostic &left, const Diagnostic &right) {
                      return left.line < right.line ||

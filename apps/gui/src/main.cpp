@@ -132,16 +132,27 @@ public:
     bottomTabs_->addTab(errors_, QStringLiteral("Помилки"));
     bottomTabs_->addTab(debugValues_, QStringLiteral("Значення"));
 
-    auto *splitter = new QSplitter(Qt::Vertical, this);
-    splitter->addWidget(editor_);
-    splitter->addWidget(bottomTabs_);
-    splitter->setStretchFactor(0, 3);
+    auto *vertical = new QSplitter(Qt::Vertical, this);
+    vertical->addWidget(editor_);
+    vertical->addWidget(bottomTabs_);
+    vertical->setStretchFactor(0, 3);
+    vertical->setStretchFactor(1, 1);
+    projectFiles_ = new QListWidget(this);
+    projectFiles_->setObjectName(QStringLiteral("projectFiles"));
+    projectFiles_->setMinimumWidth(140);
+    projectFiles_->setMaximumWidth(280);
+    auto *splitter = new QSplitter(Qt::Horizontal, this);
+    splitter->addWidget(projectFiles_);
+    splitter->addWidget(vertical);
+    splitter->setStretchFactor(0, 0);
     splitter->setStretchFactor(1, 1);
     setCentralWidget(splitter);
 
     auto *openAction = new QAction(QStringLiteral("Відкрити"), this);
     openAction->setShortcut(QKeySequence::Open);
     assignIcon(openAction, "folder-open");
+    auto *openFolderAction = new QAction(QStringLiteral("Відкрити теку"), this);
+    assignIcon(openFolderAction, "folder");
     auto *saveAction = new QAction(QStringLiteral("Зберегти"), this);
     saveAction->setShortcut(QKeySequence::Save);
     assignIcon(saveAction, "save");
@@ -168,6 +179,7 @@ public:
 
     auto *fileMenu = menuBar()->addMenu(QStringLiteral("Файл"));
     fileMenu->addAction(openAction);
+    fileMenu->addAction(openFolderAction);
     auto *examplesMenu = fileMenu->addMenu(QStringLiteral("Приклади"));
     assignIcon(examplesMenu->menuAction(), "book-open");
     for (const LibraryExample &example : kLibraryExamples) {
@@ -262,6 +274,9 @@ public:
     timer_->setInterval(50);
 
     connect(openAction, &QAction::triggered, this, [this] { openFile(); });
+    connect(openFolderAction, &QAction::triggered, this, [this] { openFolder(); });
+    connect(projectFiles_, &QListWidget::itemClicked, this,
+            [this](QListWidgetItem *item) { openProjectFile(item); });
     connect(saveAction, &QAction::triggered, this, [this] { saveFile(false); });
     connect(saveAsAction, &QAction::triggered, this, [this] { saveFile(true); });
     connect(settingsAction, &QAction::triggered, this, [this] { configureEditor(); });
@@ -322,7 +337,11 @@ public:
                                      editor_->toPlainText().toStdString());
         }
       },
-      this);
+      this, 350,
+      [this](const std::string &source) {
+        ngl::core::Engine engine;
+        return engine.check(source, entryPath());
+      });
     ngl::core::Engine engine;
     editor_->setCompletionData(engine.keywords(), {}, editor_->toPlainText().toStdString());
     checker_->schedule();
@@ -443,6 +462,7 @@ private:
     const int column =
       static_cast<int>(cursor.block().text().left(cursor.positionInBlock()).toUcs4().size()) + 1;
     const std::string source = editor_->toPlainText().toStdString();
+    const std::string entry = entryPath();
     const std::uint64_t revision = checker_->revision();
     auto *watcher = new QFutureWatcher<std::optional<ngl::core::Symbol>>(this);
     connect(watcher, &QFutureWatcher<std::optional<ngl::core::Symbol>>::finished, this,
@@ -466,6 +486,14 @@ private:
                 statusLabel_->setText(QStringLiteral("Оголошення не знайдено"));
                 return;
               }
+              if (!symbol->path.empty() && !sameSourceFile(symbol->path)) {
+                if (!confirmDiscard()) {
+                  return;
+                }
+                if (!openLinkedFile(QString::fromStdString(symbol->path))) {
+                  return;
+                }
+              }
               QTextCursor target(editor_->document());
               target.setPosition(editor_->sourcePosition(symbol->declaration.startLine,
                                                          symbol->declaration.startColumn));
@@ -473,9 +501,9 @@ private:
               editor_->centerCursor();
               editor_->setFocus();
             });
-    watcher->setFuture(QtConcurrent::run([source, line, column] {
+    watcher->setFuture(QtConcurrent::run([source, line, column, entry] {
       ngl::core::Engine engine;
-      return engine.declaration(source, line, column);
+      return engine.declaration(source, line, column, entry);
     }));
   }
 
@@ -637,6 +665,7 @@ private:
   }
 
   void showLibraryExample(const LibraryExample &example) {
+    materializeLibrary();
     const QString resource = QStringLiteral(":/examples/") + QString::fromUtf8(example.file);
     QFile file(resource);
     if (!file.open(QIODevice::ReadOnly)) {
@@ -648,11 +677,48 @@ private:
     editor_->setPlainText(QString::fromUtf8(file.readAll()));
     loading_ = false;
     path_.clear();
+    exampleFile_ = QString::fromUtf8(example.file);
     exampleTitle_ = QString::fromUtf8(example.title);
     markClean();
+    refreshProjectFiles(libraryDirectory_);
     if (statusLabel_ != nullptr) {
       statusLabel_->setText(QStringLiteral("Приклад «%1»").arg(exampleTitle_));
     }
+  }
+
+  void materializeLibrary() {
+    const QString directory =
+      QDir(QDir::tempPath()).filePath(QStringLiteral("nightingale-examples"));
+    QDir().mkpath(directory);
+    for (const LibraryExample &example : kLibraryExamples) {
+      QFile resource(QStringLiteral(":/examples/") + QString::fromUtf8(example.file));
+      if (!resource.open(QIODevice::ReadOnly)) {
+        continue;
+      }
+      QFile copy(QDir(directory).filePath(QString::fromUtf8(example.file)));
+      if (!copy.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+        continue;
+      }
+      copy.write(resource.readAll());
+    }
+    libraryDirectory_ = directory;
+  }
+
+  bool openLinkedFile(const QString &path) {
+    if (!libraryDirectory_.isEmpty()) {
+      const QString library = QFileInfo(libraryDirectory_).canonicalFilePath();
+      const QString target = QFileInfo(path).canonicalFilePath();
+      if (target == library || target.startsWith(library + QLatin1Char('/'))) {
+        const QString name = QFileInfo(target).fileName();
+        for (const LibraryExample &example : kLibraryExamples) {
+          if (QString::fromUtf8(example.file) == name) {
+            showLibraryExample(example);
+            return true;
+          }
+        }
+      }
+    }
+    return openPath(path);
   }
 
   void openLibraryExample(const LibraryExample &example) {
@@ -697,20 +763,104 @@ private:
     openPath(path);
   }
 
-  void openPath(const QString &path) {
+  [[nodiscard]] std::string entryPath() const {
+    if (!path_.isEmpty()) {
+      return path_.toStdString();
+    }
+    if (libraryDirectory_.isEmpty() || exampleFile_.isEmpty()) {
+      return {};
+    }
+    return QDir(libraryDirectory_).filePath(exampleFile_).toStdString();
+  }
+
+  [[nodiscard]] bool sameSourceFile(const std::string &path) const {
+    if (path.empty()) {
+      return true;
+    }
+    const QString target = QFileInfo(QString::fromStdString(path)).canonicalFilePath();
+    if (!path_.isEmpty()) {
+      return target == QFileInfo(path_).canonicalFilePath();
+    }
+    if (!exampleFile_.isEmpty() && !libraryDirectory_.isEmpty()) {
+      const QString example = QDir(libraryDirectory_).filePath(exampleFile_);
+      return target == QFileInfo(example).canonicalFilePath();
+    }
+    return false;
+  }
+
+  void refreshProjectFiles(const QString &directory) {
+    if (projectFiles_ == nullptr) {
+      return;
+    }
+    projectDirectory_ = directory;
+    projectFiles_->clear();
+    if (directory.isEmpty() || !QDir(directory).exists()) {
+      return;
+    }
+    const QFileInfoList files =
+      QDir(directory).entryInfoList({QStringLiteral("*.слв")}, QDir::Files, QDir::Name);
+    const QString current =
+      !path_.isEmpty()
+        ? QFileInfo(path_).canonicalFilePath()
+        : (exampleFile_.isEmpty() || libraryDirectory_.isEmpty()
+             ? QString()
+             : QFileInfo(QDir(libraryDirectory_).filePath(exampleFile_)).canonicalFilePath());
+    for (const QFileInfo &info : files) {
+      auto *item = new QListWidgetItem(info.fileName(), projectFiles_);
+      item->setData(Qt::UserRole, info.absoluteFilePath());
+      if (!current.isEmpty() && info.canonicalFilePath() == current) {
+        projectFiles_->setCurrentItem(item);
+      }
+    }
+  }
+
+  void openFolder() {
+    QFileDialog dialog(this, QStringLiteral("Відкрити теку"), fileDialogDirectory());
+    dialog.setFileMode(QFileDialog::Directory);
+    dialog.setOption(QFileDialog::ShowDirsOnly, true);
+    dialog.setOption(QFileDialog::DontUseNativeDialog, true);
+    if (dialog.exec() != QDialog::Accepted || dialog.selectedFiles().isEmpty()) {
+      return;
+    }
+    const QString directory = dialog.selectedFiles().front();
+    QSettings settings(QStringLiteral("Nightingale"), QStringLiteral("Nightingale"));
+    settings.setValue(QStringLiteral("editor/lastDirectory"), directory);
+    refreshProjectFiles(directory);
+    statusLabel_->setText(QStringLiteral("Тека «%1»").arg(QFileInfo(directory).fileName()));
+  }
+
+  void openProjectFile(QListWidgetItem *item) {
+    if (item == nullptr) {
+      return;
+    }
+    const QString next = item->data(Qt::UserRole).toString();
+    if (sameSourceFile(next.toStdString())) {
+      return;
+    }
+    if (!confirmDiscard()) {
+      refreshProjectFiles(projectDirectory_);
+      return;
+    }
+    openLinkedFile(next);
+  }
+
+  bool openPath(const QString &path) {
     QFile file(path);
     if (!file.open(QIODevice::ReadOnly)) {
       QMessageBox::warning(this, QStringLiteral("Соловей"),
                            QStringLiteral("Не вдалося відкрити файл."));
-      return;
+      return false;
     }
     loading_ = true;
     editor_->setPlainText(QString::fromUtf8(file.readAll()));
     loading_ = false;
     path_ = path;
     exampleTitle_.clear();
+    exampleFile_.clear();
     markClean();
     rememberPath(path);
+    refreshProjectFiles(QFileInfo(path).absolutePath());
+    return true;
   }
 
   bool saveFile(bool saveAs) {
@@ -730,9 +880,11 @@ private:
     file.write(editor_->toPlainText().toUtf8());
     path_ = path;
     exampleTitle_.clear();
+    exampleFile_.clear();
     markClean();
     statusLabel_->setText(QStringLiteral("Збережено"));
     rememberPath(path);
+    refreshProjectFiles(QFileInfo(path).absolutePath());
     return true;
   }
 
@@ -807,6 +959,7 @@ private:
 
     const std::string source = editor_->toPlainText().toStdString();
     const std::string input = input_->toPlainText().toStdString();
+    const std::string entry = entryPath();
     ngl::core::DebugOptions options;
     for (const int line : editor_->breakpoints()) {
       options.breakpoints.push_back(line);
@@ -814,7 +967,7 @@ private:
     options.stopOnStart = true;
     auto shared = shared_;
     timer_->start();
-    worker_ = std::thread([shared, source, input, options, this] {
+    worker_ = std::thread([shared, source, input, options, entry, this] {
       std::istringstream inputStream(input);
       SharedBuf buffer(shared);
       std::ostream stream(&buffer);
@@ -840,7 +993,7 @@ private:
           shared->debugPaused = false;
           return command;
         },
-        &stop_, &inputStream);
+        &stop_, &inputStream, entry);
       std::lock_guard<std::mutex> lock(shared->mutex);
       shared->diagnostics = result.diagnostics;
       shared->status = result.status;
@@ -865,12 +1018,13 @@ private:
     statusLabel_->setText(QStringLiteral("Виконується…"));
     const std::string source = editor_->toPlainText().toStdString();
     const std::string input = input_->toPlainText().toStdString();
+    const std::string entry = entryPath();
     auto shared = shared_;
     timer_->start();
-    worker_ = std::thread([shared, source, input, this] {
+    worker_ = std::thread([shared, source, input, entry, this] {
       SharedBuf buffer(shared);
       std::ostream stream(&buffer);
-      const auto result = runEditorProgram(source, input, stream, &stop_);
+      const auto result = runEditorProgram(source, input, stream, &stop_, entry);
       std::lock_guard<std::mutex> lock(shared->mutex);
       shared->diagnostics = result.diagnostics;
       shared->status = result.status;
@@ -907,10 +1061,18 @@ private:
     }
     if (debugPaused) {
       showDebugSnapshot(debugSnapshot);
-      if (editor_->debugLine() != debugSnapshot.line) {
-        editor_->setDebugLine(debugSnapshot.line);
+      if (sameSourceFile(debugSnapshot.path)) {
+        if (editor_->debugLine() != debugSnapshot.line) {
+          editor_->setDebugLine(debugSnapshot.line);
+        }
+        statusLabel_->setText(QStringLiteral("Пауза на рядку %1").arg(debugSnapshot.line));
+      } else {
+        editor_->setDebugLine(0);
+        statusLabel_->setText(
+          QStringLiteral("Пауза у %1, рядок %2")
+            .arg(QFileInfo(QString::fromStdString(debugSnapshot.path)).fileName())
+            .arg(debugSnapshot.line));
       }
-      statusLabel_->setText(QStringLiteral("Пауза на рядку %1").arg(debugSnapshot.line));
     }
     if (!done) {
       return;
@@ -921,6 +1083,14 @@ private:
     const bool changed = checker_->revision() != runningRevision_;
     if (!changed) {
       showDiagnostics(diagnostics);
+      for (int index = 0; index < errors_->count(); ++index) {
+        QListWidgetItem *item = errors_->item(index);
+        const QString target = item->data(Qt::UserRole + 2).toString();
+        if (!target.isEmpty() && !sameSourceFile(target.toStdString())) {
+          jumpTo(item);
+          break;
+        }
+      }
     }
     if (status == ngl::core::RunStatus::Stopped) {
       statusLabel_->setText(QStringLiteral("Зупинено"));
@@ -958,20 +1128,35 @@ private:
   }
 
   void showDiagnostics(const std::vector<ngl::core::Diagnostic> &diagnostics) {
-    editor_->setDiagnostics(diagnostics);
+    std::vector<ngl::core::Diagnostic> here;
+    here.reserve(diagnostics.size());
     errors_->clear();
     for (const auto &diagnostic : diagnostics) {
       auto *item =
         new QListWidgetItem(QString::fromStdString(ngl::core::formatDiagnostic(diagnostic)));
       item->setData(Qt::UserRole, diagnostic.line);
       item->setData(Qt::UserRole + 1, diagnostic.column);
+      item->setData(Qt::UserRole + 2, QString::fromStdString(diagnostic.path));
+      if (diagnostic.path.empty() || sameSourceFile(diagnostic.path)) {
+        here.push_back(diagnostic);
+      }
       errors_->addItem(item);
     }
+    editor_->setDiagnostics(here);
   }
 
   void jumpTo(QListWidgetItem *item) {
     if (item == nullptr) {
       return;
+    }
+    const QString target = item->data(Qt::UserRole + 2).toString();
+    if (!target.isEmpty() && !sameSourceFile(target.toStdString())) {
+      if (!confirmDiscard()) {
+        return;
+      }
+      if (!openLinkedFile(target)) {
+        return;
+      }
     }
     const int line = item->data(Qt::UserRole).toInt();
     const int column = item->data(Qt::UserRole + 1).toInt();
@@ -1025,6 +1210,7 @@ private:
   QTabWidget *bottomTabs_ = nullptr;
   QListWidget *errors_ = nullptr;
   QListWidget *debugValues_ = nullptr;
+  QListWidget *projectFiles_ = nullptr;
   QLabel *cursorLabel_ = nullptr;
   QLabel *statusLabel_ = nullptr;
   QAction *runAction_ = nullptr;
@@ -1045,6 +1231,9 @@ private:
   SourceChecker *checker_ = nullptr;
   std::uint64_t runningRevision_ = 0;
   QString path_;
+  QString projectDirectory_;
+  QString libraryDirectory_;
+  QString exampleFile_;
   bool dirty_ = false;
   QString cleanText_;
   QString exampleTitle_;

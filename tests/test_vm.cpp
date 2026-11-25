@@ -76,10 +76,16 @@ TEST_CASE("Bundled examples run and are listed in the library", "[vm]") {
   for (const std::string &file : files) {
     std::ifstream input(directory / file);
     const std::string source((std::istreambuf_iterator<char>(input)), {});
-    std::string output;
-    const auto result = run(source, output);
+    std::ostringstream stream;
+    ngl::core::Engine engine;
+    const auto result = engine.run(source, stream, nullptr, nullptr, (directory / file).string());
+    if (result.status != ngl::core::RunStatus::Ok) {
+      for (const auto &diagnostic : result.diagnostics) {
+        INFO(ngl::core::formatDiagnostic(diagnostic));
+      }
+    }
     REQUIRE(result.status == ngl::core::RunStatus::Ok);
-    REQUIRE_FALSE(output.empty());
+    REQUIRE_FALSE(stream.str().empty());
   }
 }
 
@@ -1492,4 +1498,92 @@ TEST_CASE("Formatter reports invalid UTF-8", "[vm]") {
   REQUIRE(formatted.status == ngl::core::RunStatus::Error);
   REQUIRE_FALSE(formatted.diagnostics.empty());
   REQUIRE(formatted.diagnostics.front().message.find("UTF-8") != std::string::npos);
+}
+
+TEST_CASE("Include stitches files from the including directory", "[vm]") {
+  const auto root = std::filesystem::temp_directory_path() / "nightingale-include";
+  std::filesystem::remove_all(root);
+  std::filesystem::create_directories(root / "пакет");
+  const auto write = [](const std::filesystem::path &path, std::string_view text) {
+    std::ofstream output(path, std::ios::binary);
+    REQUIRE(output);
+    output << text;
+  };
+  write(root / "фігури.слв", "дія площа з шириною та висотою дає\n"
+                             "повернути ширина * висота.\n"
+                             "кінець.\n");
+  write(root / "дані.слв", "нехай сторона це 5.\nнаписати «всередині».\n");
+  write(root / "пакет" / "ще.слв", "нехай глибина це 2.\n");
+  write(root / "пакет" / "бібліотека.слв", "включити «ще.слв».\n");
+  write(root / "головна.слв", "написати «до».\n"
+                              "включити «дані.слв».\n"
+                              "включити «фігури.слв».\n"
+                              "включити «пакет/бібліотека.слв».\n"
+                              "написати сторона.\n"
+                              "написати площа з 3 та 4.\n"
+                              "написати глибина.\n"
+                              "написати «після».\n");
+
+  ngl::core::Engine engine;
+  const std::string entry = (root / "головна.слв").string();
+  std::ifstream input(entry, std::ios::binary);
+  const std::string source((std::istreambuf_iterator<char>(input)),
+                           std::istreambuf_iterator<char>());
+  std::ostringstream output;
+  const auto result = engine.run(source, output, nullptr, nullptr, entry);
+  REQUIRE(result.status == ngl::core::RunStatus::Ok);
+  REQUIRE(output.str() == "до\nвсередині\n5\n12\n2\nпісля\n");
+
+  std::ostringstream listing;
+  REQUIRE(engine.disassemble(source, listing, entry).status == ngl::core::RunStatus::Ok);
+  REQUIRE(listing.str().find("площа") != std::string::npos);
+
+  const auto early = engine.check("написати сторона.\nвключити «дані.слв».\n", entry);
+  REQUIRE(early.status == ngl::core::RunStatus::Error);
+  REQUIRE(early.diagnostics.front().message.find("сторона") != std::string::npos);
+
+  const auto nested =
+    engine.check("дія тест дає\nвключити «дані.слв».\nповернути 1.\nкінець.\n", entry);
+  REQUIRE(nested.status == ngl::core::RunStatus::Error);
+  REQUIRE(nested.diagnostics.front().message.find("верхньому рівні") != std::string::npos);
+
+  const auto missing = engine.check("включити «немає.слв».\n", entry);
+  REQUIRE(missing.status == ngl::core::RunStatus::Error);
+  REQUIRE(missing.diagnostics.front().message.find("Не вдалося відкрити") != std::string::npos);
+
+  const auto twice = engine.check("включити «дані.слв».\nвключити «дані.слв».\n", entry);
+  REQUIRE(twice.status == ngl::core::RunStatus::Error);
+  REQUIRE(twice.diagnostics.front().message.find("уже включено") != std::string::npos);
+
+  write(root / "інші.слв", "дія площа з шириною та висотою дає\nповернути ширину.\nкінець.\n");
+  const auto duplicate = engine.check("включити «фігури.слв».\nвключити «інші.слв».\n", entry);
+  REQUIRE(duplicate.status == ngl::core::RunStatus::Error);
+  REQUIRE(duplicate.diagnostics.front().message.find("уже оголошено") != std::string::npos);
+  REQUIRE(duplicate.diagnostics.front().path.find("інші.слв") != std::string::npos);
+
+  write(root / "а.слв", "включити «б.слв».\n");
+  write(root / "б.слв", "включити «а.слв».\n");
+  const auto cycle = engine.check("включити «а.слв».\n", entry);
+  REQUIRE(cycle.status == ngl::core::RunStatus::Error);
+  REQUIRE(cycle.diagnostics.front().message.find("Коло включень") != std::string::npos);
+  REQUIRE(cycle.diagnostics.front().message.find("а.слв") != std::string::npos);
+  REQUIRE(cycle.diagnostics.front().message.find("б.слв") != std::string::npos);
+
+  const auto declared =
+    engine.declaration("включити «фігури.слв».\nнаписати площа з 3 та 4.\n", 2, 10, entry);
+  REQUIRE(declared.has_value());
+  REQUIRE(declared->name == "площа");
+  REQUIRE(declared->path.find("фігури.слв") != std::string::npos);
+  REQUIRE(declared->declaration.startLine == 1);
+  REQUIRE_FALSE(
+    engine.declaration("написати площа.\nвключити «фігури.слв».\n", 1, 10, entry).has_value());
+
+  std::ostringstream absoluteOut;
+  const std::string absoluteSource =
+    "включити «" + (root / "дані.слв").string() + "».\nнаписати сторона.\n";
+  const auto absolute = engine.run(absoluteSource, absoluteOut);
+  REQUIRE(absolute.status == ngl::core::RunStatus::Ok);
+  REQUIRE(absoluteOut.str() == "всередині\n5\n");
+
+  std::filesystem::remove_all(root);
 }

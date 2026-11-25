@@ -250,8 +250,11 @@ private:
       return;
     }
     result_.status = RunStatus::Error;
-    result_.diagnostics.push_back(
-      Diagnostic{message, instruction.line, instruction.column, instruction.span});
+    Diagnostic diagnostic{message, instruction.line, instruction.column, instruction.span};
+    if (instruction.file < program_.files.size()) {
+      diagnostic.path = program_.files[instruction.file];
+    }
+    result_.diagnostics.push_back(std::move(diagnostic));
   }
 
   Value pop(const Instruction &instruction) {
@@ -273,6 +276,9 @@ private:
     DebugSnapshot snapshot;
     snapshot.line = instruction.line;
     snapshot.column = instruction.column;
+    if (instruction.file < program_.files.size()) {
+      snapshot.path = program_.files[instruction.file];
+    }
     for (std::size_t index = 0; index < globals_.size(); ++index) {
       if (index >= program_.globalNames.size()) {
         break;

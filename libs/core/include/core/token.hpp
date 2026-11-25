@@ -33,6 +33,7 @@ enum class TokenKind {
   Continue,
   Remove,
   Print,
+  Include,
   List,
   Element,
   True,

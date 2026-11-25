@@ -197,6 +197,20 @@ private:
     if (check(TokenKind::Print)) {
       return parsePrint();
     }
+    if (check(TokenKind::Include)) {
+      const Token start = advance();
+      auto statement = std::make_unique<Stmt>();
+      statement->kind = StmtKind::Include;
+      statement->line = start.line;
+      statement->column = start.column;
+      if (!check(TokenKind::String)) {
+        errorAt(peek(), "Очікувався шлях до файлу.");
+      } else {
+        statement->name = advance().text;
+      }
+      expect(TokenKind::Period);
+      return statement;
+    }
     if (check(TokenKind::Return)) {
       return parseReturn();
     }
@@ -834,6 +848,9 @@ void dumpStmt(const Stmt &statement, std::string &out, int indent) {
     for (const auto &child : statement.thenBody) {
       dumpStmt(*child, out, indent + 2);
     }
+    break;
+  case StmtKind::Include:
+    out += "включити " + statement.name + "\n";
     break;
   case StmtKind::Func:
     out += "дія " + statement.name;
