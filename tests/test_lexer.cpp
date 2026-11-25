@@ -88,6 +88,27 @@ TEST_CASE("Lexer records exclusive source ends for Unicode and multiword tokens"
   REQUIRE(result.tokens.back().endColumn == result.tokens.back().column);
 }
 
+TEST_CASE("Lexer reads symbolic operators without replacing word operators", "[lexer]") {
+  const auto symbols = ngl::core::lex("нехай x це 2**3 + 1 >= 8 і 5 % 2 != 0.");
+  REQUIRE(symbols.diagnostics.empty());
+  requireKind(symbols, 3, TokenKind::Number);
+  requireKind(symbols, 4, TokenKind::Pow);
+  requireKind(symbols, 6, TokenKind::Add);
+  requireKind(symbols, 8, TokenKind::GreaterEqual);
+  requireKind(symbols, 12, TokenKind::Rem);
+  requireKind(symbols, 14, TokenKind::NotEqual);
+
+  const auto words = ngl::core::lex("якщо 2 помножити на 3 більша за 1.");
+  REQUIRE(words.diagnostics.empty());
+  requireKind(words, 2, TokenKind::Mul);
+  requireKind(words, 4, TokenKind::Greater);
+
+  const auto hyphenated = ngl::core::lex("нехай шлях-файла це 1.");
+  REQUIRE(hyphenated.diagnostics.empty());
+  REQUIRE(hyphenated.tokens[1].kind == TokenKind::Identifier);
+  REQUIRE(hyphenated.tokens[1].text == "шлях-файла");
+}
+
 TEST_CASE("Lexer reports a number that does not fit", "[lexer]") {
   const auto result = ngl::core::lex("нехай x це " + std::string(400, '9') + ".");
   REQUIRE_FALSE(result.diagnostics.empty());

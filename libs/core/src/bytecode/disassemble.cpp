@@ -65,6 +65,12 @@ namespace {
     return "LIST_REMOVE";
   case Op::Pop:
     return "POP";
+  case Op::Pow:
+    return "POW";
+  case Op::Rem:
+    return "REM";
+  case Op::Neg:
+    return "NEG";
   case Op::Halt:
     return "HALT";
   }

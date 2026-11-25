@@ -1,0 +1,18 @@
+#pragma once
+
+// The label of a file dialog filter must not wrap "*.слв" in parentheses.
+// Qt 6 splits that form on spaces and then matches no files.
+inline constexpr const char *kProgramFileFilter = "*.слв;;Усі файли (*)";
+
+struct LibraryExample {
+  const char *title;
+  const char *file;
+};
+
+inline constexpr LibraryExample kLibraryExamples[] = {
+  {"Привітання", "привітання.слв"}, {"Можливості", "можливості.слв"},
+  {"Арифметика", "арифметика.слв"}, {"Логіка", "логіка.слв"},
+  {"Цикли", "цикли.слв"},           {"Дії", "дії.слв"},
+  {"Списки", "списки.слв"},         {"Записи", "записи.слв"},
+  {"Текст", "текст.слв"},           {"Введення", "введення.слв"},
+};

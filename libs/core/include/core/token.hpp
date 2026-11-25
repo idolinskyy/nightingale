@@ -51,6 +51,8 @@ enum class TokenKind {
   LessEqual,
   Equal,
   NotEqual,
+  Pow,
+  Rem,
 };
 
 struct Token {

@@ -2,6 +2,8 @@
 
 #include "code_editor.hpp"
 #include "editor_settings.hpp"
+#include "language_help.hpp"
+#include "library_examples.hpp"
 #include "line_highlighter.hpp"
 #include "recent_files.hpp"
 #include "run_program.hpp"
@@ -11,8 +13,10 @@
 #include <QAction>
 #include <QApplication>
 #include <QCloseEvent>
+#include <QDir>
 #include <QFile>
 #include <QFileDialog>
+#include <QFileInfo>
 #include <QFont>
 #include <QFutureWatcher>
 #include <QKeySequence>
@@ -164,6 +168,13 @@ public:
 
     auto *fileMenu = menuBar()->addMenu(QStringLiteral("Файл"));
     fileMenu->addAction(openAction);
+    auto *examplesMenu = fileMenu->addMenu(QStringLiteral("Приклади"));
+    assignIcon(examplesMenu->menuAction(), "book-open");
+    for (const LibraryExample &example : kLibraryExamples) {
+      auto *exampleAction = examplesMenu->addAction(QString::fromUtf8(example.title));
+      connect(exampleAction, &QAction::triggered, this,
+              [this, example] { openLibraryExample(example); });
+    }
     recentMenu_ = fileMenu->addMenu(QStringLiteral("Останні файли"));
     updateRecentMenu();
     fileMenu->addAction(saveAction);
@@ -195,6 +206,17 @@ public:
     auto *settingsMenu = menuBar()->addMenu(QStringLiteral("Налаштування"));
     auto *settingsAction = settingsMenu->addAction(QStringLiteral("Налаштування…"));
     assignIcon(settingsAction, "settings");
+    help_ = new LanguageHelp(this);
+    help_->setAttribute(Qt::WA_QuitOnClose, false);
+    auto *helpMenu = menuBar()->addMenu(QStringLiteral("Довідка"));
+    auto *contextHelpAction = helpMenu->addAction(QStringLiteral("Довідка за словом"));
+    contextHelpAction->setShortcut(QKeySequence::HelpContents);
+    contextHelpAction->setShortcutContext(Qt::ApplicationShortcut);
+    assignIcon(contextHelpAction, "book-open");
+    auto *contentsAction = helpMenu->addAction(QStringLiteral("Зміст довідки"));
+    assignIcon(contentsAction, "book-open");
+    connect(contextHelpAction, &QAction::triggered, this, [this] { showContextHelp(); });
+    connect(contentsAction, &QAction::triggered, this, [this] { help_->showTopic(QString()); });
 
     auto *toolbar = addToolBar(QStringLiteral("Дії"));
     toolbar->setToolButtonStyle(Qt::ToolButtonIconOnly);
@@ -278,24 +300,18 @@ public:
             [this] { sendDebugCommand(ngl::core::DebugCommand::StepSentence); });
     connect(debugIntoAction_, &QAction::triggered, this,
             [this] { sendDebugCommand(ngl::core::DebugCommand::StepInto); });
-    connect(editor_, &QPlainTextEdit::textChanged, this, [this] {
-      if (!loading_) {
-        dirty_ = true;
-        updateTitle();
-      }
-    });
+    connect(editor_, &QPlainTextEdit::textChanged, this, [this] { noteEditorEdit(); });
     connect(editor_, &QPlainTextEdit::cursorPositionChanged, this, [this] { updateCursor(); });
     connect(errors_, &QListWidget::itemClicked, this,
             [this](QListWidgetItem *item) { jumpTo(item); });
     connect(timer_, &QTimer::timeout, this, [this] { pollRun(); });
 
-    loading_ = true;
-    QFile sample(QStringLiteral(":/examples/можливості.слв"));
-    if (sample.open(QIODevice::ReadOnly)) {
-      editor_->setPlainText(QString::fromUtf8(sample.readAll()));
+    for (const LibraryExample &example : kLibraryExamples) {
+      if (QString::fromUtf8(example.file) == QStringLiteral("можливості.слв")) {
+        showLibraryExample(example);
+        break;
+      }
     }
-    loading_ = false;
-    dirty_ = false;
     checker_ = new SourceChecker(
       editor_,
       [this](const ngl::core::RunResult &result) {
@@ -315,7 +331,7 @@ public:
   }
 
   ~IdeWindow() override {
-    stop_.store(true);
+    wakeExecution();
     joinWorker();
   }
 
@@ -325,7 +341,13 @@ protected:
       event->ignore();
       return;
     }
-    stop_.store(true);
+    if (timer_ != nullptr) {
+      timer_->stop();
+    }
+    if (checker_ != nullptr) {
+      checker_->invalidate();
+    }
+    wakeExecution();
     joinWorker();
     QMainWindow::closeEvent(event);
   }
@@ -532,11 +554,112 @@ private:
     QString title = QStringLiteral("Соловей");
     if (!path_.isEmpty()) {
       title += QStringLiteral(" — ") + path_;
+    } else if (!exampleTitle_.isEmpty()) {
+      title += QStringLiteral(" — приклад «") + exampleTitle_ + QStringLiteral("»");
     }
     if (dirty_) {
       title += QStringLiteral(" *");
     }
     setWindowTitle(title);
+  }
+
+  void markClean() {
+    cleanText_ = editor_->toPlainText();
+    dirty_ = false;
+    editor_->document()->setModified(false);
+    updateTitle();
+  }
+
+  void noteEditorEdit() {
+    if (loading_ || editor_ == nullptr) {
+      return;
+    }
+    const bool edited = editor_->toPlainText() != cleanText_;
+    if (edited == dirty_) {
+      return;
+    }
+    dirty_ = edited;
+    updateTitle();
+  }
+
+  void wakeExecution() {
+    stop_.store(true, std::memory_order_relaxed);
+    const auto shared = shared_;
+    if (!shared) {
+      return;
+    }
+    {
+      std::lock_guard<std::mutex> lock(shared->mutex);
+      shared->debugCommand = ngl::core::DebugCommand::Stop;
+      shared->debugCommandHandled = true;
+      shared->debugPaused = false;
+    }
+    shared->debugCondition.notify_all();
+  }
+
+  [[nodiscard]] QString fileDialogDirectory() const {
+    QSettings settings(QStringLiteral("Nightingale"), QStringLiteral("Nightingale"));
+    const QString stored = settings.value(QStringLiteral("editor/lastDirectory")).toString();
+    if (!stored.isEmpty() && QDir(stored).exists()) {
+      return stored;
+    }
+    if (QDir(QStringLiteral("examples")).exists()) {
+      return QStringLiteral("examples");
+    }
+    return QDir::homePath();
+  }
+
+  QString chooseProgramFile(bool save) {
+    QFileDialog dialog(this, save ? QStringLiteral("Зберегти програму")
+                                  : QStringLiteral("Відкрити програму"));
+    dialog.setOption(QFileDialog::DontUseNativeDialog, true);
+    dialog.setNameFilter(QString::fromUtf8(kProgramFileFilter));
+    dialog.setDirectory(fileDialogDirectory());
+    if (save) {
+      dialog.setAcceptMode(QFileDialog::AcceptSave);
+      dialog.setFileMode(QFileDialog::AnyFile);
+      dialog.setDefaultSuffix(QStringLiteral("слв"));
+      dialog.selectFile(path_.isEmpty() ? QStringLiteral("програма.слв") : path_);
+    } else {
+      dialog.setFileMode(QFileDialog::ExistingFile);
+    }
+    if (dialog.exec() != QDialog::Accepted) {
+      return {};
+    }
+    const QStringList files = dialog.selectedFiles();
+    if (files.isEmpty()) {
+      return {};
+    }
+    QSettings settings(QStringLiteral("Nightingale"), QStringLiteral("Nightingale"));
+    settings.setValue(QStringLiteral("editor/lastDirectory"),
+                      QFileInfo(files.front()).absolutePath());
+    return files.front();
+  }
+
+  void showLibraryExample(const LibraryExample &example) {
+    const QString resource = QStringLiteral(":/examples/") + QString::fromUtf8(example.file);
+    QFile file(resource);
+    if (!file.open(QIODevice::ReadOnly)) {
+      QMessageBox::warning(this, QStringLiteral("Соловей"),
+                           QStringLiteral("Не вдалося відкрити приклад."));
+      return;
+    }
+    loading_ = true;
+    editor_->setPlainText(QString::fromUtf8(file.readAll()));
+    loading_ = false;
+    path_.clear();
+    exampleTitle_ = QString::fromUtf8(example.title);
+    markClean();
+    if (statusLabel_ != nullptr) {
+      statusLabel_->setText(QStringLiteral("Приклад «%1»").arg(exampleTitle_));
+    }
+  }
+
+  void openLibraryExample(const LibraryExample &example) {
+    if (!confirmDiscard()) {
+      return;
+    }
+    showLibraryExample(example);
   }
 
   void updateCursor() {
@@ -567,9 +690,7 @@ private:
     if (!confirmDiscard()) {
       return;
     }
-    const QString path =
-      QFileDialog::getOpenFileName(this, QStringLiteral("Відкрити програму"), QString(),
-                                   QStringLiteral("Програми Солов'я (*.слв);;Усі файли (*)"));
+    const QString path = chooseProgramFile(false);
     if (path.isEmpty()) {
       return;
     }
@@ -587,18 +708,15 @@ private:
     editor_->setPlainText(QString::fromUtf8(file.readAll()));
     loading_ = false;
     path_ = path;
-    dirty_ = false;
-    updateTitle();
+    exampleTitle_.clear();
+    markClean();
     rememberPath(path);
   }
 
   bool saveFile(bool saveAs) {
     QString path = path_;
     if (saveAs || path.isEmpty()) {
-      path =
-        QFileDialog::getSaveFileName(this, QStringLiteral("Зберегти програму"),
-                                     path.isEmpty() ? QStringLiteral("програма.слв") : path,
-                                     QStringLiteral("Програми Солов'я (*.слв);;Усі файли (*)"));
+      path = chooseProgramFile(true);
       if (path.isEmpty()) {
         return false;
       }
@@ -611,8 +729,8 @@ private:
     }
     file.write(editor_->toPlainText().toUtf8());
     path_ = path;
-    dirty_ = false;
-    updateTitle();
+    exampleTitle_.clear();
+    markClean();
     statusLabel_->setText(QStringLiteral("Збережено"));
     rememberPath(path);
     return true;
@@ -683,6 +801,7 @@ private:
     output_->clear();
     errors_->clear();
     debugValues_->clear();
+    editor_->setDebugLine(0);
     setExecutionUi(true, true);
     statusLabel_->setText(QStringLiteral("Налагодження…"));
 
@@ -741,6 +860,7 @@ private:
     shownOutput_.clear();
     output_->clear();
     errors_->clear();
+    editor_->setDebugLine(0);
     setExecutionUi(true, false);
     statusLabel_->setText(QStringLiteral("Виконується…"));
     const std::string source = editor_->toPlainText().toStdString();
@@ -787,11 +907,15 @@ private:
     }
     if (debugPaused) {
       showDebugSnapshot(debugSnapshot);
+      if (editor_->debugLine() != debugSnapshot.line) {
+        editor_->setDebugLine(debugSnapshot.line);
+      }
       statusLabel_->setText(QStringLiteral("Пауза на рядку %1").arg(debugSnapshot.line));
     }
     if (!done) {
       return;
     }
+    editor_->setDebugLine(0);
     timer_->stop();
     setExecutionUi(false, false);
     const bool changed = checker_->revision() != runningRevision_;
@@ -862,6 +986,32 @@ private:
     editor_->setFocus();
   }
 
+  void showContextHelp() {
+    QTextCursor cursor = editor_->textCursor();
+    const QString block = cursor.block().text();
+    const int position = cursor.positionInBlock();
+    QString word;
+    if (position < block.size()) {
+      const QChar character = block.at(position);
+      if (QStringLiteral("+-*/%<>=!").contains(character)) {
+        int start = position;
+        int end = position + 1;
+        while (start > 0 && QStringLiteral("+-*/%<>=!").contains(block.at(start - 1))) {
+          --start;
+        }
+        while (end < block.size() && QStringLiteral("+-*/%<>=!").contains(block.at(end))) {
+          ++end;
+        }
+        word = block.mid(start, end - start);
+      }
+    }
+    if (word.isEmpty()) {
+      cursor.select(QTextCursor::WordUnderCursor);
+      word = cursor.selectedText();
+    }
+    help_->showTopic(word);
+  }
+
   void joinWorker() {
     if (worker_.joinable()) {
       worker_.join();
@@ -869,6 +1019,7 @@ private:
   }
 
   CodeEditor *editor_ = nullptr;
+  LanguageHelp *help_ = nullptr;
   QPlainTextEdit *output_ = nullptr;
   QPlainTextEdit *input_ = nullptr;
   QTabWidget *bottomTabs_ = nullptr;
@@ -895,6 +1046,8 @@ private:
   std::uint64_t runningRevision_ = 0;
   QString path_;
   bool dirty_ = false;
+  QString cleanText_;
+  QString exampleTitle_;
   bool loading_ = false;
   bool running_ = false;
   std::string shownOutput_;

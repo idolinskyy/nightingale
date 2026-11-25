@@ -163,11 +163,15 @@ period. A block ends with `кінець`.
 - `кількість числа`, `текст 42`, `число «42»`; empty value: `порожнє`
 - comment: `//` to the end of the line
 
-Operations are words. `помножити на`, `поділити на`, `більша за`, `менша за`,
-`більше ніж`, `менше ніж`, and `не дорівнює` are single tokens. From looser to
-tighter: `або`, `і`, `не`, comparison, `додати` / `відняти`,
-`помножити на` / `поділити на`. Inclusive comparisons are `не менша за`,
-`не більша за`, `не менше ніж`, and `не більше ніж`.
+Operations are words or the usual signs. `помножити на`, `поділити на`,
+`більша за`, `менша за`, `більше ніж`, `менше ніж`, and `не дорівнює` are
+single tokens. The same operations can be written `*`, `/`, `>`, `<`,
+`>=`, `<=`, and `!=` or `<>`. `+` is `додати`, `-` is `відняти` and also the
+unary minus, `**` is power, and `%` is remainder. `=` and `==` compare; they
+do not assign. From looser to tighter: `або`, `і`, `не`, comparison,
+`+` / `-`, `*` / `/` / `%`, then `**`. Power associates to the right, and
+unary minus is weaker than power, so `-2 ** 2` is `-4`. A hyphen inside a
+name stays part of that name; subtraction between names needs spaces.
 
 `елемент`, `прибрати`, `далі`, `зупинити`, and `порожнє` can also be names.
 An existing visible name takes precedence over standalone `далі`, `зупинити`,
@@ -274,7 +278,10 @@ example, after `нехай число це 7.`, standalone `число` yields `
 `.слв` files, run on a background thread, stop, an output pane, and an error
 list that moves the cursor to the reported line. The editor checks changed text
 without executing it and updates the error list. The window starts with the
-language features example. Under the output pane there is an input field. Its
+language features example. “Файл → Приклади” opens the rest of the library in
+`examples`: arithmetic with signs, logic, loops, actions, lists, records, text,
+and input. A file or example just opened is not marked modified until the text
+actually differs from what was loaded. The open dialog lists `*.слв` files. Under the output pane there is an input field. Its
 lines are the stream for `прочитати`; an empty field and the end of that stream
 yield empty text. A direct `нехай число це прочитати` still becomes a number,
 and `нехай прапор це прочитати` a boolean, because the compiler records that
@@ -284,8 +291,13 @@ editor calls the same `Engine` as the command. Debug mode is available through
 continue, step to the next sentence, step into an action, globals, locals, and the
 call stack are available.
 The side rail shows line numbers, and diagnostic spans receive wavy underlines.
-Selecting an error moves the cursor to its source position. After a space in
-program text, completion offers the regular list of keywords and visible declarations.
+Selecting an error moves the cursor to its source position. While debugging is
+paused, the current source line is highlighted and the cursor moves to it.
+The highlight is cleared when the run finishes. Completion opens as a word is
+typed and lists only matches for that prefix. A plain space does not open the
+full list; `Ctrl+Space` opens completion at the cursor. It offers keywords and
+visible declarations. `F1` opens the language reference at the word or sign under the cursor;
+“Довідка → Зміст довідки” opens the full text.
 Action entries show their parameters as originally declared; selecting one inserts
 the action name. Local names are shown inside their action.
 

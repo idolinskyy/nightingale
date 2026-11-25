@@ -1103,6 +1103,14 @@ private:
       return false;
     };
     if (expr->kind == ExprKind::Unary) {
+      if (expr->flag) {
+        if (left->kind != ConstKind::Number) {
+          return std::nullopt;
+        }
+        value.kind = ConstKind::Number;
+        value.number = -left->number;
+        return std::isfinite(value.number) ? std::optional<Constant>{value} : std::nullopt;
+      }
       value.kind = ConstKind::Bool;
       value.flag = !truthyConstant(*left);
       return value;
@@ -1184,6 +1192,15 @@ private:
       }
       value.number = lhs / rhs;
       break;
+    case BinaryOp::Pow:
+      value.number = std::pow(lhs, rhs);
+      break;
+    case BinaryOp::Rem:
+      if (rhs == 0) {
+        return std::nullopt;
+      }
+      value.number = std::fmod(lhs, rhs);
+      break;
     default:
       return std::nullopt;
     }
@@ -1232,7 +1249,7 @@ private:
       break;
     case ExprKind::Unary:
       compileExpr(expr->kids.empty() ? nullptr : expr->kids.front().get());
-      emit(Op::Not, 0, 0, expr->line, expr->column);
+      emit(expr->flag ? Op::Neg : Op::Not, 0, 0, expr->line, expr->column);
       break;
     case ExprKind::Binary:
       compileBinary(*expr);
@@ -1392,6 +1409,12 @@ private:
       break;
     case BinaryOp::Div:
       op = Op::Div;
+      break;
+    case BinaryOp::Pow:
+      op = Op::Pow;
+      break;
+    case BinaryOp::Rem:
+      op = Op::Rem;
       break;
     case BinaryOp::Equal:
       op = Op::Equal;

@@ -20,7 +20,9 @@ enum class BinaryOp {
   GreaterEqual,
   LessEqual,
   And,
-  Or
+  Or,
+  Pow,
+  Rem
 };
 
 enum class ExprKind {

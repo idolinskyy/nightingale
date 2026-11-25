@@ -3,6 +3,7 @@
 #include "internal/unicode.hpp"
 
 #include <charconv>
+#include <cmath>
 #include <ctime>
 #include <fstream>
 #include <iomanip>
@@ -421,8 +422,26 @@ private:
     case Op::Sub:
     case Op::Mul:
     case Op::Div:
+    case Op::Pow:
+    case Op::Rem:
       arithmetic(instruction);
       break;
+    case Op::Neg: {
+      Value value = pop(instruction);
+      double number = 0;
+      if (!asNumber(instruction, value, number)) {
+        return;
+      }
+      Value result;
+      result.kind = ValueKind::Number;
+      result.number = -number;
+      if (!std::isfinite(result.number)) {
+        fail(instruction, "Результат обчислення не є числом.");
+        return;
+      }
+      push(std::move(result));
+      break;
+    }
     case Op::Not: {
       const Value value = pop(instruction);
       Value result;
@@ -579,8 +598,9 @@ private:
     if (!asNumber(instruction, left, lhs) || !asNumber(instruction, right, rhs)) {
       return;
     }
-    if (instruction.op == Op::Div && rhs == 0) {
-      fail(instruction, "Ділення на нуль.");
+    if ((instruction.op == Op::Div || instruction.op == Op::Rem) && rhs == 0) {
+      fail(instruction,
+           instruction.op == Op::Div ? "Ділення на нуль." : "Остача від ділення на нуль.");
       return;
     }
     Value result;
@@ -594,6 +614,12 @@ private:
       break;
     case Op::Div:
       result.number = lhs / rhs;
+      break;
+    case Op::Pow:
+      result.number = std::pow(lhs, rhs);
+      break;
+    case Op::Rem:
+      result.number = std::fmod(lhs, rhs);
       break;
     default:
       break;

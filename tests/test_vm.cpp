@@ -4,6 +4,9 @@
 #include "../libs/core/src/internal/names.hpp"
 #include "../libs/core/src/internal/pipeline.hpp"
 
+#include "../apps/gui/src/library_examples.hpp"
+
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <ctime>
@@ -28,6 +31,57 @@ ngl::core::RunResult run(std::string_view source, std::string &output,
 }
 
 } // namespace
+
+TEST_CASE("Symbolic operators keep word meaning, power and unary minus", "[vm]") {
+  std::string output;
+  const auto result = run("нехай площа це (2 + 2) * 3.\n"
+                          "написати площа.\n"
+                          "якщо 2 ** 3 ** 2 = 512 тоді\n"
+                          "  написати так.\n"
+                          "кінець.\n"
+                          "якщо -2 ** 2 = -4 тоді\n"
+                          "  написати так.\n"
+                          "кінець.\n"
+                          "якщо 5 % 2 = 1 і 8 >= 8 і 1 <> 2 тоді\n"
+                          "  написати так.\n"
+                          "кінець.\n"
+                          "якщо 2 додати 2 = 4 тоді\n"
+                          "  написати так.\n"
+                          "кінець.\n"
+                          "написати 10-3.\n",
+                          output);
+  REQUIRE(result.status == ngl::core::RunStatus::Ok);
+  REQUIRE(output == "12\nтак\nтак\nтак\nтак\n7\n");
+
+  const auto zero = run("написати 1 / 0.\n", output);
+  REQUIRE(zero.status == ngl::core::RunStatus::Error);
+}
+
+TEST_CASE("Bundled examples run and are listed in the library", "[vm]") {
+  const std::filesystem::path directory{NIGHTINGALE_EXAMPLES_DIR};
+  std::vector<std::string> files;
+  for (const auto &entry : std::filesystem::directory_iterator(directory)) {
+    if (entry.path().extension() == ".слв") {
+      files.push_back(entry.path().filename().string());
+    }
+  }
+  std::vector<std::string> listed;
+  for (const LibraryExample &example : kLibraryExamples) {
+    listed.emplace_back(example.file);
+  }
+  std::sort(files.begin(), files.end());
+  std::sort(listed.begin(), listed.end());
+  REQUIRE(files == listed);
+  REQUIRE(files.size() >= 8);
+  for (const std::string &file : files) {
+    std::ifstream input(directory / file);
+    const std::string source((std::istreambuf_iterator<char>(input)), {});
+    std::string output;
+    const auto result = run(source, output);
+    REQUIRE(result.status == ngl::core::RunStatus::Ok);
+    REQUIRE_FALSE(output.empty());
+  }
+}
 
 TEST_CASE("Arithmetic, print and a loop", "[vm]") {
   std::string output;

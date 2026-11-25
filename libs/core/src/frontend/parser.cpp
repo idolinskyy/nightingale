@@ -15,7 +15,7 @@ namespace {
 using ExprPtr = std::unique_ptr<Expr>;
 using StmtPtr = std::unique_ptr<Stmt>;
 
-enum class Prec { None = 0, Or = 1, And = 2, Cmp = 3, Sum = 4, Product = 5 };
+enum class Prec { None = 0, Or = 1, And = 2, Cmp = 3, Sum = 4, Product = 5, Power = 6 };
 
 [[nodiscard]] int precValue(Prec prec) { return static_cast<int>(prec); }
 
@@ -132,6 +132,7 @@ private:
     case TokenKind::Remove:
     case TokenKind::Identifier:
     case TokenKind::Not:
+    case TokenKind::Sub:
       return true;
     default:
       return false;
@@ -465,7 +466,8 @@ private:
     ExprPtr left = parseUnary();
     while (left && infixPrec(peek().kind) >= precValue(minimum)) {
       const Token op = advance();
-      const Prec next = static_cast<Prec>(infixPrec(op.kind) + 1);
+      const int nextPrec = op.kind == TokenKind::Pow ? infixPrec(op.kind) : infixPrec(op.kind) + 1;
+      const Prec next = static_cast<Prec>(nextPrec);
       ExprPtr right = parsePrecedence(next);
       auto binary = std::make_unique<Expr>();
       binary->kind = ExprKind::Binary;
@@ -487,10 +489,12 @@ private:
   }
 
   ExprPtr parseUnary() {
-    if (check(TokenKind::Not)) {
+    if (check(TokenKind::Not) || check(TokenKind::Sub)) {
       const Token token = advance();
-      ExprPtr rhs = parsePrecedence(Prec::Cmp);
+      const bool negate = token.kind == TokenKind::Sub;
+      ExprPtr rhs = parsePrecedence(negate ? Prec::Power : Prec::Cmp);
       auto expr = makeExpr(ExprKind::Unary, token);
+      expr->flag = negate;
       expr->kids.push_back(std::move(rhs));
       return expr;
     }
@@ -721,7 +725,10 @@ private:
       return precValue(Prec::Sum);
     case TokenKind::Mul:
     case TokenKind::Div:
+    case TokenKind::Rem:
       return precValue(Prec::Product);
+    case TokenKind::Pow:
+      return precValue(Prec::Power);
     default:
       return precValue(Prec::None);
     }
@@ -751,6 +758,10 @@ private:
       return BinaryOp::Mul;
     case TokenKind::Div:
       return BinaryOp::Div;
+    case TokenKind::Pow:
+      return BinaryOp::Pow;
+    case TokenKind::Rem:
+      return BinaryOp::Rem;
     case TokenKind::Add:
     default:
       return BinaryOp::Add;
@@ -870,6 +881,10 @@ const char *binaryName(BinaryOp op) {
     return "і";
   case BinaryOp::Or:
     return "або";
+  case BinaryOp::Pow:
+    return "степінь";
+  case BinaryOp::Rem:
+    return "остача";
   }
   return "операція";
 }

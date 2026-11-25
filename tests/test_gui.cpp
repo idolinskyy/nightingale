@@ -1,5 +1,7 @@
 #include "../apps/gui/src/code_editor.hpp"
 #include "../apps/gui/src/editor_settings.hpp"
+#include "../apps/gui/src/language_help.hpp"
+#include "../apps/gui/src/library_examples.hpp"
 #include "../apps/gui/src/line_highlighter.hpp"
 #include "../apps/gui/src/recent_files.hpp"
 #include "../apps/gui/src/run_program.hpp"
@@ -9,8 +11,11 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include <QApplication>
+#include <QElapsedTimer>
 #include <QEventLoop>
 #include <QFile>
+#include <QFileDialog>
+#include <QFileSystemModel>
 #include <QFontInfo>
 #include <QGuiApplication>
 #include <QIcon>
@@ -347,7 +352,7 @@ TEST_CASE("Completion inserts action names without replacing the preceding word"
   REQUIRE(editor.toPlainText() == QStringLiteral("написати площа"));
 }
 
-TEST_CASE("Completion opens after a code space but not inside strings or comments", "[gui]") {
+TEST_CASE("Completion follows the typed prefix and stays closed after a plain space", "[gui]") {
   qputenv("QT_QPA_PLATFORM", "offscreen");
   int argc = 1;
   char applicationName[] = "completion-test";
@@ -358,26 +363,32 @@ TEST_CASE("Completion opens after a code space but not inside strings or comment
   editor.setCompletionData({"нехай", "написати"}, {});
   editor.show();
   editor.setFocus();
-  editor.setPlainText(QStringLiteral("написати"));
-  QTextCursor cursor = editor.textCursor();
-  cursor.movePosition(QTextCursor::End);
-  editor.setTextCursor(cursor);
+  editor.setPlainText(QString());
   highlighter.rehighlight();
-  QKeyEvent codeSpace(QEvent::KeyPress, Qt::Key_Space, Qt::NoModifier, QStringLiteral(" "));
-  QApplication::sendEvent(&editor, &codeSpace);
+  QKeyEvent letter(QEvent::KeyPress, 0, Qt::NoModifier, QStringLiteral("н"));
+  QApplication::sendEvent(&editor, &letter);
   auto *completer = editor.findChild<QCompleter *>();
   REQUIRE(completer != nullptr);
   REQUIRE(completer->popup()->isVisible());
+  REQUIRE(completer->completionPrefix() == QStringLiteral("н"));
+  REQUIRE(completer->completionCount() == 2);
   REQUIRE(completer->popup()->width() >= 220);
+
+  QKeyEvent codeSpace(QEvent::KeyPress, Qt::Key_Space, Qt::NoModifier, QStringLiteral(" "));
+  QApplication::sendEvent(&editor, &codeSpace);
+  REQUIRE_FALSE(completer->popup()->isVisible());
+
+  QKeyEvent forced(QEvent::KeyPress, Qt::Key_Space, Qt::ControlModifier, QString());
+  QApplication::sendEvent(&editor, &forced);
+  REQUIRE(completer->popup()->isVisible());
   completer->popup()->hide();
 
   editor.setPlainText(QStringLiteral("написати «слово»."));
-  cursor = editor.textCursor();
+  QTextCursor cursor = editor.textCursor();
   cursor.setPosition(static_cast<int>(editor.toPlainText().indexOf(QStringLiteral("»"))));
   editor.setTextCursor(cursor);
   highlighter.rehighlight();
-  QKeyEvent stringSpace(QEvent::KeyPress, Qt::Key_Space, Qt::NoModifier, QStringLiteral(" "));
-  QApplication::sendEvent(&editor, &stringSpace);
+  QApplication::sendEvent(&editor, &letter);
   REQUIRE_FALSE(completer->popup()->isVisible());
 
   editor.setPlainText(QStringLiteral("// коментар"));
@@ -385,9 +396,68 @@ TEST_CASE("Completion opens after a code space but not inside strings or comment
   cursor.movePosition(QTextCursor::End);
   editor.setTextCursor(cursor);
   highlighter.rehighlight();
-  QKeyEvent commentSpace(QEvent::KeyPress, Qt::Key_Space, Qt::NoModifier, QStringLiteral(" "));
-  QApplication::sendEvent(&editor, &commentSpace);
+  QApplication::sendEvent(&editor, &letter);
   REQUIRE_FALSE(completer->popup()->isVisible());
+}
+
+TEST_CASE("Debug pause highlights the current source line", "[gui]") {
+  qputenv("QT_QPA_PLATFORM", "offscreen");
+  int argc = 1;
+  char applicationName[] = "debug-line-test";
+  char *argv[] = {applicationName, nullptr};
+  QApplication application(argc, argv);
+  CodeEditor editor;
+  editor.setPlainText(QStringLiteral("нехай x це 1.\nнаписати x.\n"));
+  editor.setDebugLine(2);
+  REQUIRE(editor.debugLine() == 2);
+  REQUIRE(editor.textCursor().blockNumber() == 1);
+  const auto selections = editor.extraSelections();
+  REQUIRE_FALSE(selections.isEmpty());
+  REQUIRE(selections.back().format.background().color() == QColor(255, 214, 102));
+  editor.setDebugLine(0);
+  REQUIRE(editor.extraSelections().isEmpty());
+}
+
+TEST_CASE("Open dialog lists Nightingale sources with the Cyrillic suffix", "[gui]") {
+  qputenv("QT_QPA_PLATFORM", "offscreen");
+  int argc = 1;
+  char applicationName[] = "dialog-test";
+  char *argv[] = {applicationName, nullptr};
+  QApplication application(argc, argv);
+  QFileDialog dialog(nullptr, QStringLiteral("Відкрити програму"),
+                     QString::fromUtf8(NIGHTINGALE_EXAMPLES_DIR),
+                     QString::fromUtf8(kProgramFileFilter));
+  dialog.setFileMode(QFileDialog::ExistingFile);
+  dialog.setOption(QFileDialog::DontUseNativeDialog, true);
+  dialog.show();
+  QElapsedTimer timer;
+  timer.start();
+  int rows = 0;
+  while (timer.elapsed() < 1500 && rows < 2) {
+    application.processEvents();
+    auto *model = dialog.findChild<QFileSystemModel *>();
+    if (model != nullptr) {
+      rows = model->rowCount(model->index(model->rootPath()));
+    }
+  }
+  REQUIRE(rows >= 2);
+}
+
+TEST_CASE("Language help opens a topic for the word under the cursor", "[gui]") {
+  qputenv("QT_QPA_PLATFORM", "offscreen");
+  int argc = 1;
+  char applicationName[] = "help-test";
+  char *argv[] = {applicationName, nullptr};
+  QApplication application(argc, argv);
+  LanguageHelp help;
+  REQUIRE(help.pageText().contains(QStringLiteral("2 ** 3 ** 2")));
+  REQUIRE(help.pageText().contains(QStringLiteral("Ctrl+Пробіл")));
+  help.showTopic(QStringLiteral("нехай"));
+  REQUIRE(help.currentTopic() == QStringLiteral("let"));
+  help.showTopic(QStringLiteral(">="));
+  REQUIRE(help.currentTopic() == QStringLiteral("operators"));
+  help.showTopic(QString());
+  REQUIRE(help.currentTopic() == QStringLiteral("contents"));
 }
 
 TEST_CASE("Editor search moves in both directions and wraps", "[gui]") {

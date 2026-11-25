@@ -156,6 +156,13 @@ protected:
         }
         continue;
       }
+      if (QStringLiteral("+-*/%<>=!").contains(character)) {
+        setFormat(index, 1, keyword_);
+        afterRead = false;
+        noteValue();
+        ++index;
+        continue;
+      }
       if (character == QLatin1Char('.')) {
         afterRead = false;
         context = ListContext::Start;

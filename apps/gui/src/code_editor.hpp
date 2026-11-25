@@ -101,8 +101,30 @@ public:
   }
 
   void setDiagnostics(const std::vector<ngl::core::Diagnostic> &diagnostics) {
+    diagnostics_ = diagnostics;
+    applySelections();
+  }
+
+  void setDebugLine(int line) {
+    debugLine_ = line;
+    applySelections();
+    if (line <= 0) {
+      return;
+    }
+    QTextBlock block = document()->findBlockByNumber(line - 1);
+    if (!block.isValid()) {
+      return;
+    }
+    QTextCursor cursor(block);
+    setTextCursor(cursor);
+    centerCursor();
+  }
+
+  [[nodiscard]] int debugLine() const { return debugLine_; }
+
+  void applySelections() {
     QList<QTextEdit::ExtraSelection> selections;
-    for (const auto &diagnostic : diagnostics) {
+    for (const auto &diagnostic : diagnostics_) {
       const auto &span = diagnostic.span;
       int start = sourcePosition(span.startLine, span.startColumn);
       int end = sourcePosition(span.endLine, span.endColumn);
@@ -126,6 +148,17 @@ public:
       selection.format.setUnderlineStyle(QTextCharFormat::WaveUnderline);
       selection.format.setUnderlineColor(QColor(200, 45, 45));
       selections.push_back(selection);
+    }
+    if (debugLine_ > 0) {
+      QTextBlock block = document()->findBlockByNumber(debugLine_ - 1);
+      if (block.isValid()) {
+        QTextEdit::ExtraSelection selection;
+        selection.cursor = QTextCursor(block);
+        selection.cursor.movePosition(QTextCursor::EndOfBlock, QTextCursor::KeepAnchor);
+        selection.format.setBackground(QColor(255, 214, 102));
+        selection.format.setProperty(QTextFormat::FullWidthSelection, true);
+        selections.push_back(selection);
+      }
     }
     setExtraSelections(selections);
   }
@@ -503,21 +536,44 @@ protected:
         break;
       }
     }
-    QPlainTextEdit::keyPressEvent(event);
-    if (event->key() == Qt::Key_Space && !event->modifiers() && completionAllowed()) {
+    const bool force = event->key() == Qt::Key_Space && event->modifiers() == Qt::ControlModifier;
+    if (force) {
+      if (!completionAllowed()) {
+        completer_->popup()->hide();
+        return;
+      }
       updateCompletionModel();
-      completer_->setCompletionPrefix(QString());
-      showCompletion();
-    } else if (completer_->popup()->isVisible()) {
-      QTextCursor cursor = textCursor();
-      cursor.select(QTextCursor::WordUnderCursor);
-      completer_->setCompletionPrefix(cursor.selectedText());
+      completer_->setCompletionPrefix(completionPrefix());
       if (completer_->completionCount() == 0) {
         completer_->popup()->hide();
       } else {
         showCompletion();
       }
+      return;
     }
+    const QString typed = event->text();
+    const bool typedWord = typed.size() == 1 && isCompletionChar(typed.at(0));
+    QPlainTextEdit::keyPressEvent(event);
+    if (!completionAllowed()) {
+      completer_->popup()->hide();
+      return;
+    }
+    if (!typedWord && !completer_->popup()->isVisible()) {
+      return;
+    }
+    const QString prefix = completionPrefix();
+    if (prefix.isEmpty()) {
+      completer_->popup()->hide();
+      return;
+    }
+    updateCompletionModel();
+    completer_->setCompletionPrefix(prefix);
+    if (completer_->completionCount() == 0 ||
+        (completer_->completionCount() == 1 && completer_->currentCompletion() == prefix)) {
+      completer_->popup()->hide();
+      return;
+    }
+    showCompletion();
   }
 
   void mouseMoveEvent(QMouseEvent *event) override {
@@ -623,6 +679,23 @@ private:
     return text.mid(start, end - start);
   }
 
+  [[nodiscard]] static bool isCompletionChar(QChar character) {
+    return character.isLetterOrNumber() || character == QLatin1Char('\'') ||
+           character == QChar(0x2019) || character == QChar(0x02BC) ||
+           character == QLatin1Char('-');
+  }
+
+  [[nodiscard]] QString completionPrefix() const {
+    const QTextCursor cursor = textCursor();
+    const int position = cursor.positionInBlock();
+    const QString text = cursor.block().text();
+    int start = position;
+    while (start > 0 && isCompletionChar(text.at(start - 1))) {
+      --start;
+    }
+    return text.mid(start, position - start);
+  }
+
   [[nodiscard]] bool completionAllowed() const {
     const QTextCursor cursor = textCursor();
     const int position = cursor.positionInBlock() - 1;
@@ -644,6 +717,8 @@ private:
   QString tooltipSource_;
   std::set<int> breakpoints_;
   std::vector<ngl::core::Symbol> symbols_;
+  std::vector<ngl::core::Diagnostic> diagnostics_;
+  int debugLine_ = 0;
 };
 
 inline LineNumberArea::LineNumberArea(CodeEditor *editor) : QWidget(editor), editor_(editor) {}

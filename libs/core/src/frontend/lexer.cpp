@@ -290,6 +290,76 @@ void scanIdentifier(Cursor &cursor, std::vector<Token> &tokens) {
   tokens.push_back(make(TokenKind::Identifier, text, line, column, cursor));
 }
 
+bool scanSymbol(Cursor &cursor, std::vector<Token> &tokens) {
+  const char32_t current = peek(cursor);
+  const char32_t next = peek(cursor, 1);
+  const int line = cursor.line;
+  const int column = cursor.column;
+  const auto emit = [&](TokenKind kind, const char *text, int count) {
+    for (int index = 0; index < count; ++index) {
+      advance(cursor);
+    }
+    tokens.push_back(make(kind, text, line, column, cursor));
+  };
+  if (current == U'*' && next == U'*') {
+    emit(TokenKind::Pow, "**", 2);
+    return true;
+  }
+  if (current == U'*') {
+    emit(TokenKind::Mul, "*", 1);
+    return true;
+  }
+  if (current == U'/') {
+    emit(TokenKind::Div, "/", 1);
+    return true;
+  }
+  if (current == U'+') {
+    emit(TokenKind::Add, "+", 1);
+    return true;
+  }
+  if (current == U'-') {
+    emit(TokenKind::Sub, "-", 1);
+    return true;
+  }
+  if (current == U'%') {
+    emit(TokenKind::Rem, "%", 1);
+    return true;
+  }
+  if (current == U'>' && next == U'=') {
+    emit(TokenKind::GreaterEqual, ">=", 2);
+    return true;
+  }
+  if (current == U'<' && next == U'=') {
+    emit(TokenKind::LessEqual, "<=", 2);
+    return true;
+  }
+  if (current == U'<' && next == U'>') {
+    emit(TokenKind::NotEqual, "<>", 2);
+    return true;
+  }
+  if (current == U'!' && next == U'=') {
+    emit(TokenKind::NotEqual, "!=", 2);
+    return true;
+  }
+  if (current == U'=' && next == U'=') {
+    emit(TokenKind::Equal, "==", 2);
+    return true;
+  }
+  if (current == U'=') {
+    emit(TokenKind::Equal, "=", 1);
+    return true;
+  }
+  if (current == U'>') {
+    emit(TokenKind::Greater, ">", 1);
+    return true;
+  }
+  if (current == U'<') {
+    emit(TokenKind::Less, "<", 1);
+    return true;
+  }
+  return false;
+}
+
 } // namespace
 
 std::string tokenName(TokenKind kind) {
@@ -386,6 +456,10 @@ std::string tokenName(TokenKind kind) {
     return "«дорівнює»";
   case TokenKind::NotEqual:
     return "«не дорівнює»";
+  case TokenKind::Pow:
+    return "«**»";
+  case TokenKind::Rem:
+    return "«%»";
   }
   return "лексему";
 }
@@ -434,6 +508,9 @@ LexResult lex(std::string_view source) {
     }
     if (isLetter(current) || isApostrophe(current)) {
       scanIdentifier(cursor, result.tokens);
+      continue;
+    }
+    if (scanSymbol(cursor, result.tokens)) {
       continue;
     }
     result.diagnostics.push_back(

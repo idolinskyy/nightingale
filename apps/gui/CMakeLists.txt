@@ -9,10 +9,11 @@ target_link_libraries(gui_icons PUBLIC Qt6::Core)
 
 qt_add_executable(gui_app src/main.cpp)
 
+file(GLOB nightingale_examples CONFIGURE_DEPENDS "${PROJECT_SOURCE_DIR}/examples/*.слв")
 qt_add_resources(gui_app "samples"
     PREFIX "/"
     BASE "${PROJECT_SOURCE_DIR}"
-    FILES "${PROJECT_SOURCE_DIR}/examples/можливості.слв")
+    FILES ${nightingale_examples})
 
 set_target_properties(gui_app PROPERTIES
     AUTOMOC ON

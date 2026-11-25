@@ -30,7 +30,18 @@ public:
     }
     timer_.setSingleShot(true);
     timer_.setInterval(delay);
-    connect(editor, &QPlainTextEdit::textChanged, this, [this] { schedule(); });
+    lastText_ = editor_->toPlainText();
+    connect(editor, &QPlainTextEdit::textChanged, this, [this] {
+      if (!editor_) {
+        return;
+      }
+      const QString text = editor_->toPlainText();
+      if (text == lastText_) {
+        return;
+      }
+      lastText_ = text;
+      schedule();
+    });
     connect(&timer_, &QTimer::timeout, this, [this] { start(); });
   }
 
@@ -77,5 +88,6 @@ private:
   Callback callback_;
   Check check_;
   QTimer timer_;
+  QString lastText_;
   std::uint64_t revision_ = 0;
 };

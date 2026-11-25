@@ -43,6 +43,9 @@ enum class Op : std::uint8_t {
   ListAppend,
   ListRemove,
   Pop,
+  Pow,
+  Rem,
+  Neg,
   Halt,
 };
 
