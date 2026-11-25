@@ -45,6 +45,17 @@ struct BytecodeResult {
   std::string bytes;
 };
 
+struct BytecodeRow {
+  std::string text;
+  std::string hex;
+};
+
+struct BytecodeListing {
+  RunStatus status = RunStatus::Ok;
+  std::string message;
+  std::vector<BytecodeRow> rows;
+};
+
 class Engine {
 public:
   [[nodiscard]] RunResult check(std::string_view source, std::string_view entryPath = {}) const;
@@ -77,9 +88,11 @@ public:
                                       const std::atomic<bool> *stop = nullptr,
                                       std::istream *input = nullptr) const;
   [[nodiscard]] RunResult disassembleBytecode(std::string_view bytes, std::ostream &output) const;
+  [[nodiscard]] BytecodeListing listBytecode(std::string_view bytes) const;
 };
 
 inline constexpr std::uint32_t kBytecodeVersion = 1;
+inline constexpr std::uint32_t kBytecodeCompressedVersion = 2;
 inline constexpr std::string_view kBytecodeMagic = "SLVB";
 
 [[nodiscard]] inline bool isBytecode(std::string_view bytes) {

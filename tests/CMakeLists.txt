@@ -29,11 +29,13 @@ target_compile_definitions(unit_tests PRIVATE
 
 target_include_directories(unit_tests PRIVATE "${PROJECT_SOURCE_DIR}/libs/core/src")
 
+find_package(ZLIB REQUIRED)
 target_link_libraries(unit_tests PRIVATE
     nightingale::Core
     Project::Options
     Catch2::Catch2WithMain
-    Project::Warnings)
+    Project::Warnings
+    ZLIB::ZLIB)
 
 if(BUILD_GUI)
     find_package(Qt6 REQUIRED COMPONENTS Widgets Concurrent Svg)

@@ -58,6 +58,15 @@ struct BytecodeImage {
 
 [[nodiscard]] std::string encodeBytecode(const CompiledProgram &program);
 [[nodiscard]] BytecodeImage decodeBytecode(std::string_view bytes);
+[[nodiscard]] std::string encodeInstructionBytes(const Instruction &instruction);
+[[nodiscard]] std::string encodeConstantBytes(const Constant &constant);
+
+struct ListingRow {
+  std::string text;
+  std::string hex;
+};
+
+[[nodiscard]] std::vector<ListingRow> bytecodeRows(const CompiledProgram &program);
 
 struct ExecResult {
   RunStatus status = RunStatus::Ok;

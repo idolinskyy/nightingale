@@ -265,4 +265,18 @@ RunResult Engine::disassembleBytecode(std::string_view bytes, std::ostream &outp
   return result;
 }
 
+BytecodeListing Engine::listBytecode(std::string_view bytes) const {
+  const BytecodeImage image = decodeBytecode(bytes);
+  BytecodeListing listing;
+  if (!image.ok) {
+    listing.status = RunStatus::Error;
+    listing.message = image.message;
+    return listing;
+  }
+  for (const ListingRow &row : bytecodeRows(image.program)) {
+    listing.rows.push_back(BytecodeRow{row.text, row.hex});
+  }
+  return listing;
+}
+
 } // namespace ngl::core

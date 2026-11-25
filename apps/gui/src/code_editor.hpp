@@ -15,6 +15,7 @@
 #include <QResizeEvent>
 #include <QScrollBar>
 #include <QStandardItemModel>
+#include <QStringList>
 #include <QTextBlock>
 #include <QTextLayout>
 #include <QToolTip>
@@ -104,6 +105,8 @@ public:
     diagnostics_ = diagnostics;
     applySelections();
   }
+
+  void setHoverLines(const QStringList &lines) { hoverLines_ = lines; }
 
   void setDebugLine(int line) {
     debugLine_ = line;
@@ -578,7 +581,17 @@ protected:
 
   void mouseMoveEvent(QMouseEvent *event) override {
     QPlainTextEdit::mouseMoveEvent(event);
-    const QString word = wordAt(viewport()->mapFromGlobal(event->globalPosition().toPoint()));
+    const QPoint local = viewport()->mapFromGlobal(event->globalPosition().toPoint());
+    const QTextCursor place = cursorForPosition(local);
+    const int blockNumber = place.blockNumber();
+    if (blockNumber >= 0 && blockNumber < hoverLines_.size()) {
+      const QString full = hoverLines_.at(blockNumber);
+      if (!full.isEmpty() && full != place.block().text()) {
+        QToolTip::showText(event->globalPosition().toPoint(), full, this);
+        return;
+      }
+    }
+    const QString word = wordAt(local);
     if (word.isEmpty()) {
       QToolTip::hideText();
       return;
@@ -718,6 +731,7 @@ private:
   std::set<int> breakpoints_;
   std::vector<ngl::core::Symbol> symbols_;
   std::vector<ngl::core::Diagnostic> diagnostics_;
+  QStringList hoverLines_;
   int debugLine_ = 0;
 };
 

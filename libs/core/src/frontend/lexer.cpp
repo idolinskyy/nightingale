@@ -199,16 +199,23 @@ void scanNumber(Cursor &cursor, std::vector<Token> &tokens, std::vector<Diagnost
     lexeme.push_back(static_cast<char>(peek(cursor)));
     advance(cursor);
   }
-  if (peek(cursor) == U'.' && isDigit(peek(cursor, 1))) {
-    lexeme.push_back('.');
+  const char32_t separator = peek(cursor);
+  if ((separator == U'.' || separator == U',') && isDigit(peek(cursor, 1))) {
+    lexeme.push_back(static_cast<char>(separator));
     advance(cursor);
     while (isDigit(peek(cursor))) {
       lexeme.push_back(static_cast<char>(peek(cursor)));
       advance(cursor);
     }
   }
+  std::string numeric = lexeme;
+  for (char &symbol : numeric) {
+    if (symbol == ',') {
+      symbol = '.';
+    }
+  }
   try {
-    tokens.push_back(make(TokenKind::Number, lexeme, line, column, cursor, std::stod(lexeme)));
+    tokens.push_back(make(TokenKind::Number, lexeme, line, column, cursor, std::stod(numeric)));
   } catch (const std::exception &) {
     diagnostics.push_back(Diagnostic{"Число «" + lexeme + "» не вміщується.", line, column,
                                      SourceSpan{line, column, cursor.line, cursor.column}});

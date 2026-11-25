@@ -19,6 +19,8 @@
 #include <thread>
 #include <vector>
 
+#include <zlib.h>
+
 namespace {
 
 ngl::core::RunResult run(std::string_view source, std::string &output,
@@ -1678,4 +1680,39 @@ TEST_CASE("Bytecode file round-trips and rejects a foreign version", "[vm]") {
   REQUIRE(imageResult.diagnostics.front().path == sourceResult.diagnostics.front().path);
   REQUIRE(imageResult.diagnostics.front().path.find("збій.слв") != std::string::npos);
   std::filesystem::remove_all(root);
+
+  const std::string longSource = "написати «" + std::string(400, 'A') + "».\n";
+  const auto compressed = engine.buildBytecode(longSource);
+  REQUIRE(compressed.status == ngl::core::RunStatus::Ok);
+  REQUIRE(compressed.bytes.size() > 12);
+  const auto containerVersion = static_cast<unsigned char>(compressed.bytes[4]);
+  REQUIRE(containerVersion == ngl::core::kBytecodeCompressedVersion);
+  std::ostringstream compressedRun;
+  REQUIRE(engine.runBytecode(compressed.bytes, compressedRun).status == ngl::core::RunStatus::Ok);
+  REQUIRE(compressedRun.str() == std::string(400, 'A') + "\n");
+
+  std::uint32_t rawSize = 0;
+  for (int shift = 0; shift < 32; shift += 8) {
+    rawSize |=
+      static_cast<std::uint32_t>(static_cast<unsigned char>(compressed.bytes[8 + shift / 8]))
+      << shift;
+  }
+  std::string payload(rawSize, '\0');
+  z_stream stream{};
+  REQUIRE(inflateInit(&stream) == Z_OK);
+  stream.next_in = reinterpret_cast<Bytef *>(const_cast<char *>(compressed.bytes.data() + 12));
+  stream.avail_in = static_cast<uInt>(compressed.bytes.size() - 12);
+  stream.next_out = reinterpret_cast<Bytef *>(payload.data());
+  stream.avail_out = rawSize;
+  REQUIRE(inflate(&stream, Z_FINISH) == Z_STREAM_END);
+  REQUIRE(stream.total_in == compressed.bytes.size() - 12);
+  inflateEnd(&stream);
+  std::string plain = "SLVB";
+  for (int shift = 0; shift < 32; shift += 8) {
+    plain.push_back(static_cast<char>((ngl::core::kBytecodeVersion >> shift) & 0xFF));
+  }
+  plain += payload;
+  std::ostringstream plainRun;
+  REQUIRE(engine.runBytecode(plain, plainRun).status == ngl::core::RunStatus::Ok);
+  REQUIRE(plainRun.str() == compressedRun.str());
 }

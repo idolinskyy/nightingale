@@ -2,7 +2,7 @@
 
 // The label of a file dialog filter must not wrap "*.слв" in parentheses.
 // Qt 6 splits that form on spaces and then matches no files.
-inline constexpr const char *kProgramFileFilter = "*.слв;;Усі файли (*)";
+inline constexpr const char *kProgramFileFilter = "*.слв;;*.слвб;;Усі файли (*)";
 
 struct LibraryExample {
   const char *title;

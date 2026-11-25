@@ -28,9 +28,11 @@
 #include <QMessageBox>
 #include <QPalette>
 #include <QPlainTextEdit>
+#include <QScrollBar>
 #include <QSplitter>
 #include <QStatusBar>
 #include <QStyle>
+#include <QTabWidget>
 #include <QTextBlock>
 #include <QTimer>
 #include <QToolBar>
@@ -90,13 +92,69 @@ private:
   std::shared_ptr<SharedRun> shared_;
 };
 
+QString shortenListingLine(QString line) {
+  const QChar open(0x00AB);
+  const QChar close(0x00BB);
+  qsizetype start = 0;
+  while ((start = line.indexOf(open, start)) >= 0) {
+    const qsizetype end = line.indexOf(close, start + 1);
+    if (end < 0) {
+      break;
+    }
+    const qsizetype inner = end - start - 1;
+    if (inner > 12) {
+      const QString brief = line.mid(start + 1, 12) + QStringLiteral("…");
+      line.replace(start + 1, inner, brief);
+      start = start + brief.size() + 1;
+    } else {
+      start = end + 1;
+    }
+  }
+  if (line.size() > 140) {
+    line = line.left(137) + QStringLiteral("…");
+  }
+  return line;
+}
+
+QString commandHex(const QString &full) {
+  constexpr qsizetype commandChars = 26;
+  if (full.size() <= commandChars) {
+    return full;
+  }
+  return full.left(commandChars) + QStringLiteral(" …");
+}
+
+class EditorPage : public QWidget {
+public:
+  explicit EditorPage(QWidget *parent = nullptr) : QWidget(parent) {}
+
+  CodeEditor *editor = nullptr;
+  QPlainTextEdit *hex = nullptr;
+  LineHighlighter *highlighter = nullptr;
+  SourceChecker *checker = nullptr;
+  QString path;
+  QString exampleFile;
+  QString exampleTitle;
+  QString originKey;
+  QString cleanText;
+  bool dirty = false;
+  bool bytecode = false;
+  bool scrollLock = false;
+  std::string bytes;
+  std::vector<ngl::core::Diagnostic> diagnostics;
+};
+
 class IdeWindow : public QMainWindow {
 public:
   IdeWindow() {
     setWindowTitle(QStringLiteral("Соловей"));
     resize(980, 680);
 
-    editor_ = new CodeEditor(this);
+    editors_ = new QTabWidget(this);
+    editors_->setObjectName(QStringLiteral("editors"));
+    editors_->setDocumentMode(true);
+    editors_->setTabsClosable(true);
+    editors_->setMovable(true);
     output_ = new QPlainTextEdit(this);
     errors_ = new QListWidget(this);
     debugValues_ = new QListWidget(this);
@@ -106,12 +164,7 @@ public:
     errors_->setAlternatingRowColors(true);
 
     QSettings settings(QStringLiteral("Nightingale"), QStringLiteral("Nightingale"));
-    editor_->setFont(loadEditorFont(settings));
     output_->setFont(defaultEditorFont());
-    highlighter_ =
-      new LineHighlighter(editor_->document(), editor_->palette().color(QPalette::Base));
-    highlighter_->setParent(this);
-    highlighter_->applySyntaxSettings(loadSyntaxHighlightSettings(settings));
     applyWindowTheme(loadWindowThemeSettings(settings));
 
     auto *outputPanel = new QWidget(this);
@@ -134,7 +187,7 @@ public:
     bottomTabs_->addTab(debugValues_, QStringLiteral("Значення"));
 
     auto *vertical = new QSplitter(Qt::Vertical, this);
-    vertical->addWidget(editor_);
+    vertical->addWidget(editors_);
     vertical->addWidget(bottomTabs_);
     vertical->setStretchFactor(0, 3);
     vertical->setStretchFactor(1, 1);
@@ -194,6 +247,9 @@ public:
     updateRecentMenu();
     fileMenu->addAction(saveAction);
     fileMenu->addAction(saveAsAction);
+    auto *closeTabAction = fileMenu->addAction(QStringLiteral("Закрити вкладку"));
+    closeTabAction->setShortcut(QKeySequence::Close);
+    assignIcon(closeTabAction, "x");
     fileMenu->addSeparator();
     auto *exitAction = fileMenu->addAction(QStringLiteral("Вийти"), this, &QWidget::close);
     assignIcon(exitAction, "square");
@@ -239,6 +295,7 @@ public:
     toolbar->setIconSize(QSize(20, 20));
     toolbar->addAction(openAction);
     toolbar->addAction(saveAction);
+    toolbar->addAction(assembleAction_);
     toolbar->addAction(runAction_);
     toolbar->addAction(debugRunAction_);
     toolbar->addAction(stopAction_);
@@ -283,11 +340,16 @@ public:
             [this](QListWidgetItem *item) { openProjectFile(item); });
     connect(saveAction, &QAction::triggered, this, [this] { saveFile(false); });
     connect(saveAsAction, &QAction::triggered, this, [this] { saveFile(true); });
+    connect(closeTabAction, &QAction::triggered, this, [this] {
+      if (editors_->count() > 0) {
+        closePage(editors_->currentIndex());
+      }
+    });
     connect(settingsAction, &QAction::triggered, this, [this] { configureEditor(); });
     connect(formatAction, &QAction::triggered, this, [this] { formatSource(); });
     connect(findAction, &QAction::triggered, this, [this] {
       searchBar_->show();
-      const QString selected = editor_->textCursor().selectedText();
+      const QString selected = page_->editor->textCursor().selectedText();
       if (!selected.isEmpty() && !selected.contains(QChar::ParagraphSeparator)) {
         searchInput_->setText(selected);
       }
@@ -306,7 +368,7 @@ public:
     connect(replaceAllAction_, &QAction::triggered, this, [this] { replaceAll(); });
     connect(closeSearch, &QAction::triggered, this, [this] {
       searchBar_->hide();
-      editor_->setFocus();
+      page_->editor->setFocus();
     });
     connect(declarationAction, &QAction::triggered, this, [this] { goToDeclaration(); });
     connect(runAction_, &QAction::triggered, this, [this] { runProgram(); });
@@ -320,36 +382,21 @@ public:
             [this] { sendDebugCommand(ngl::core::DebugCommand::StepSentence); });
     connect(debugIntoAction_, &QAction::triggered, this,
             [this] { sendDebugCommand(ngl::core::DebugCommand::StepInto); });
-    connect(editor_, &QPlainTextEdit::textChanged, this, [this] { noteEditorEdit(); });
-    connect(editor_, &QPlainTextEdit::cursorPositionChanged, this, [this] { updateCursor(); });
+    connect(editors_, &QTabWidget::currentChanged, this,
+            [this](int index) { activatePage(index); });
+    connect(editors_, &QTabWidget::tabCloseRequested, this,
+            [this](int index) { closePage(index); });
     connect(errors_, &QListWidget::itemClicked, this,
             [this](QListWidgetItem *item) { jumpTo(item); });
     connect(timer_, &QTimer::timeout, this, [this] { pollRun(); });
 
+    addPage();
     for (const LibraryExample &example : kLibraryExamples) {
       if (QString::fromUtf8(example.file) == QStringLiteral("можливості.слв")) {
         showLibraryExample(example);
         break;
       }
     }
-    checker_ = new SourceChecker(
-      editor_,
-      [this](const ngl::core::RunResult &result) {
-        if (!running_) {
-          showDiagnostics(result.diagnostics);
-          ngl::core::Engine engine;
-          editor_->setCompletionData(engine.keywords(), result.symbols,
-                                     editor_->toPlainText().toStdString());
-        }
-      },
-      this, 350,
-      [this](const std::string &source) {
-        ngl::core::Engine engine;
-        return engine.check(source, entryPath());
-      });
-    ngl::core::Engine engine;
-    editor_->setCompletionData(engine.keywords(), {}, editor_->toPlainText().toStdString());
-    checker_->schedule();
     updateTitle();
     updateCursor();
   }
@@ -361,15 +408,23 @@ public:
 
 protected:
   void closeEvent(QCloseEvent *event) override {
-    if (!confirmDiscard()) {
-      event->ignore();
-      return;
+    for (int index = 0; editors_ != nullptr && index < editors_->count(); ++index) {
+      editors_->setCurrentIndex(index);
+      if (!confirmDiscard()) {
+        event->ignore();
+        return;
+      }
     }
     if (timer_ != nullptr) {
       timer_->stop();
     }
-    if (checker_ != nullptr) {
-      checker_->invalidate();
+    if (editors_ != nullptr) {
+      for (int index = 0; index < editors_->count(); ++index) {
+        auto *tab = static_cast<EditorPage *>(editors_->widget(index));
+        if (tab != nullptr && tab->checker != nullptr) {
+          tab->checker->invalidate();
+        }
+      }
     }
     wakeExecution();
     joinWorker();
@@ -378,8 +433,12 @@ protected:
 
 private:
   void formatSource() {
-    const std::string source = editor_->toPlainText().toStdString();
-    const std::uint64_t revision = checker_->revision();
+    if (page_->bytecode) {
+      statusLabel_->setText(QStringLiteral("Зібраний файл не форматується"));
+      return;
+    }
+    const std::string source = page_->editor->toPlainText().toStdString();
+    const std::uint64_t revision = page_->checker->revision();
     auto *watcher = new QFutureWatcher<ngl::core::FormatResult>(this);
     connect(watcher, &QFutureWatcher<ngl::core::FormatResult>::finished, this,
             [this, watcher, revision] {
@@ -390,7 +449,7 @@ private:
                 result.status = ngl::core::RunStatus::Error;
               }
               watcher->deleteLater();
-              if (revision != checker_->revision()) {
+              if (revision != page_->checker->revision()) {
                 return;
               }
               if (result.status != ngl::core::RunStatus::Ok) {
@@ -398,7 +457,7 @@ private:
                 statusLabel_->setText(QStringLiteral("Не вдалося відформатувати"));
                 return;
               }
-              editor_->applyFormattedText(QString::fromStdString(result.text));
+              page_->editor->applyFormattedText(QString::fromStdString(result.text));
               statusLabel_->setText(QStringLiteral("Відформатовано"));
             });
     watcher->setFuture(QtConcurrent::run([source] {
@@ -413,18 +472,18 @@ private:
       statusLabel_->setText(QStringLiteral("Немає тексту для заміни"));
       return;
     }
-    QTextCursor cursor = editor_->textCursor();
+    QTextCursor cursor = page_->editor->textCursor();
     if (!cursor.hasSelection()) {
-      if (!editor_->findText(find, false)) {
+      if (!page_->editor->findText(find, false)) {
         statusLabel_->setText(QStringLiteral("Збігів не знайдено"));
         return;
       }
-      cursor = editor_->textCursor();
+      cursor = page_->editor->textCursor();
     }
     if (cursor.selectedText() == find) {
       cursor.insertText(replaceInput_->text());
-      editor_->setTextCursor(cursor);
-      if (!editor_->findText(find, false)) {
+      page_->editor->setTextCursor(cursor);
+      if (!page_->editor->findText(find, false)) {
         statusLabel_->setText(QStringLiteral("Замінено останній збіг"));
       }
     }
@@ -436,25 +495,25 @@ private:
       statusLabel_->setText(QStringLiteral("Немає тексту для заміни"));
       return;
     }
-    QTextCursor original = editor_->textCursor();
-    QTextCursor cursor(editor_->document());
+    QTextCursor original = page_->editor->textCursor();
+    QTextCursor cursor(page_->editor->document());
     cursor.movePosition(QTextCursor::Start);
     int count = 0;
     while (true) {
-      cursor = editor_->document()->find(find, cursor, CodeEditor::textSearchFlags(false));
+      cursor = page_->editor->document()->find(find, cursor, CodeEditor::textSearchFlags(false));
       if (cursor.isNull()) {
         break;
       }
       cursor.insertText(replaceInput_->text());
       ++count;
     }
-    editor_->setTextCursor(original);
+    page_->editor->setTextCursor(original);
     statusLabel_->setText(count == 0 ? QStringLiteral("Збігів не знайдено")
                                      : QStringLiteral("Замінено: %1").arg(count));
   }
 
   void search(bool backward) {
-    if (!editor_->findText(searchInput_->text(), backward)) {
+    if (!page_->editor->findText(searchInput_->text(), backward)) {
       statusLabel_->setText(QStringLiteral("Збігів не знайдено"));
     } else {
       statusLabel_->setText(QStringLiteral("Знайдено"));
@@ -462,13 +521,17 @@ private:
   }
 
   void goToDeclaration() {
-    const QTextCursor cursor = editor_->textCursor();
+    if (page_->bytecode) {
+      statusLabel_->setText(QStringLiteral("У зібраному файлі немає тексту програми"));
+      return;
+    }
+    const QTextCursor cursor = page_->editor->textCursor();
     const int line = cursor.blockNumber() + 1;
     const int column =
       static_cast<int>(cursor.block().text().left(cursor.positionInBlock()).toUcs4().size()) + 1;
-    const std::string source = editor_->toPlainText().toStdString();
+    const std::string source = page_->editor->toPlainText().toStdString();
     const std::string entry = entryPath();
-    const std::uint64_t revision = checker_->revision();
+    const std::uint64_t revision = page_->checker->revision();
     auto *watcher = new QFutureWatcher<std::optional<ngl::core::Symbol>>(this);
     connect(watcher, &QFutureWatcher<std::optional<ngl::core::Symbol>>::finished, this,
             [this, watcher, revision] {
@@ -480,7 +543,7 @@ private:
                 failed = true;
               }
               watcher->deleteLater();
-              if (revision != checker_->revision()) {
+              if (revision != page_->checker->revision()) {
                 return;
               }
               if (failed) {
@@ -499,12 +562,12 @@ private:
                   return;
                 }
               }
-              QTextCursor target(editor_->document());
-              target.setPosition(editor_->sourcePosition(symbol->declaration.startLine,
-                                                         symbol->declaration.startColumn));
-              editor_->setTextCursor(target);
-              editor_->centerCursor();
-              editor_->setFocus();
+              QTextCursor target(page_->editor->document());
+              target.setPosition(page_->editor->sourcePosition(symbol->declaration.startLine,
+                                                               symbol->declaration.startColumn));
+              page_->editor->setTextCursor(target);
+              page_->editor->centerCursor();
+              page_->editor->setFocus();
             });
     watcher->setFuture(QtConcurrent::run([source, line, column, entry] {
       ngl::core::Engine engine;
@@ -514,16 +577,23 @@ private:
 
   void configureEditor() {
     QSettings settings(QStringLiteral("Nightingale"), QStringLiteral("Nightingale"));
-    EditorSettingsDialog dialog(editor_->font(), loadSyntaxHighlightSettings(settings),
+    EditorSettingsDialog dialog(page_->editor->font(), loadSyntaxHighlightSettings(settings),
                                 loadWindowThemeSettings(settings), this);
     if (dialog.exec() != QDialog::Accepted) {
       return;
     }
     const QFont font = dialog.selectedFont();
-    editor_->setFont(font);
     const SyntaxHighlightSettings syntax = dialog.selectedSyntax();
     const WindowThemeSettings theme = dialog.selectedTheme();
-    highlighter_->applySyntaxSettings(syntax);
+    for (int index = 0; editors_ != nullptr && index < editors_->count(); ++index) {
+      EditorPage *tab = pageAt(index);
+      if (tab == nullptr) {
+        continue;
+      }
+      tab->editor->setFont(font);
+      tab->hex->setFont(font);
+      tab->highlighter->applySyntaxSettings(syntax);
+    }
     applyWindowTheme(theme);
     if (!saveEditorFont(settings, font) || !saveAppearanceSettings(settings, syntax, theme)) {
       QMessageBox::warning(this, QStringLiteral("Налаштування"),
@@ -547,9 +617,11 @@ private:
 
   void setExecutionUi(bool running, bool debugging) {
     running_ = running;
+    debugging_ = debugging;
+    const bool bytecode = page_ != nullptr && page_->bytecode;
     runAction_->setEnabled(!running);
-    assembleAction_->setEnabled(!running);
-    debugRunAction_->setEnabled(!running);
+    assembleAction_->setEnabled(!running && !bytecode);
+    debugRunAction_->setEnabled(!running && !bytecode);
     stopAction_->setEnabled(running);
     const bool stepping = running && debugging;
     debugContinueAction_->setEnabled(stepping);
@@ -585,35 +657,329 @@ private:
   }
 
   void updateTitle() {
-    QString title = QStringLiteral("Соловей");
-    if (!path_.isEmpty()) {
-      title += QStringLiteral(" — ") + path_;
-    } else if (!exampleTitle_.isEmpty()) {
-      title += QStringLiteral(" — приклад «") + exampleTitle_ + QStringLiteral("»");
+    if (page_ == nullptr) {
+      setWindowTitle(QStringLiteral("Соловей"));
+      return;
     }
-    if (dirty_) {
+    QString title = QStringLiteral("Соловей");
+    if (!page_->path.isEmpty()) {
+      title += QStringLiteral(" — ") + page_->path;
+    } else if (!page_->exampleTitle.isEmpty()) {
+      title += QStringLiteral(" — приклад «") + page_->exampleTitle + QStringLiteral("»");
+    }
+    if (page_->dirty) {
       title += QStringLiteral(" *");
     }
     setWindowTitle(title);
   }
 
-  void markClean() {
-    cleanText_ = editor_->toPlainText();
-    dirty_ = false;
-    editor_->document()->setModified(false);
-    updateTitle();
+  void retitle(EditorPage *tab) {
+    if (tab == nullptr || editors_ == nullptr) {
+      return;
+    }
+    QString name;
+    if (!tab->path.isEmpty()) {
+      name = QFileInfo(tab->path).fileName();
+    } else if (!tab->exampleTitle.isEmpty()) {
+      name = tab->exampleTitle;
+    } else {
+      name = QStringLiteral("Новий");
+    }
+    if (tab->bytecode && tab->path.isEmpty() && !name.endsWith(QStringLiteral("байткод"))) {
+      name += QStringLiteral(" · байткод");
+    }
+    if (tab->dirty) {
+      name += QStringLiteral(" *");
+    }
+    const int index = editors_->indexOf(tab);
+    if (index >= 0) {
+      editors_->setTabText(index, name);
+      editors_->setTabToolTip(index, tab->path.isEmpty() ? name : tab->path);
+    }
+    if (page_ == tab) {
+      updateTitle();
+    }
   }
 
-  void noteEditorEdit() {
-    if (loading_ || editor_ == nullptr) {
+  void markClean(EditorPage *tab = nullptr) {
+    if (tab == nullptr) {
+      tab = page_;
+    }
+    if (tab == nullptr || tab->editor == nullptr) {
       return;
     }
-    const bool edited = editor_->toPlainText() != cleanText_;
-    if (edited == dirty_) {
+    tab->cleanText = tab->editor->toPlainText();
+    tab->dirty = false;
+    tab->editor->document()->setModified(false);
+    retitle(tab);
+  }
+
+  void noteEditorEdit(EditorPage *tab) {
+    if (loading_ || tab == nullptr || tab->editor == nullptr) {
       return;
     }
-    dirty_ = edited;
+    const bool edited = tab->editor->toPlainText() != tab->cleanText;
+    if (edited == tab->dirty) {
+      return;
+    }
+    tab->dirty = edited;
+    retitle(tab);
+  }
+
+  [[nodiscard]] EditorPage *pageAt(int index) const {
+    return editors_ == nullptr ? nullptr : static_cast<EditorPage *>(editors_->widget(index));
+  }
+
+  [[nodiscard]] std::string entryPathOf(const EditorPage *tab) const {
+    if (tab == nullptr || tab->bytecode) {
+      return {};
+    }
+    if (!tab->path.isEmpty()) {
+      return tab->path.toStdString();
+    }
+    if (libraryDirectory_.isEmpty() || tab->exampleFile.isEmpty()) {
+      return {};
+    }
+    return QDir(libraryDirectory_).filePath(tab->exampleFile).toStdString();
+  }
+
+  [[nodiscard]] bool sameFile(const EditorPage *tab, const std::string &path) const {
+    if (path.empty()) {
+      return true;
+    }
+    if (tab == nullptr) {
+      return false;
+    }
+    const QString target = QFileInfo(QString::fromStdString(path)).canonicalFilePath();
+    if (!tab->path.isEmpty()) {
+      return target == QFileInfo(tab->path).canonicalFilePath();
+    }
+    if (!tab->bytecode && !tab->exampleFile.isEmpty() && !libraryDirectory_.isEmpty()) {
+      const QString example = QDir(libraryDirectory_).filePath(tab->exampleFile);
+      return target == QFileInfo(example).canonicalFilePath();
+    }
+    return false;
+  }
+
+  [[nodiscard]] EditorPage *findPageByPath(const QString &path) const {
+    const QString target = QFileInfo(path).canonicalFilePath();
+    if (target.isEmpty() || editors_ == nullptr) {
+      return nullptr;
+    }
+    for (int index = 0; index < editors_->count(); ++index) {
+      EditorPage *tab = pageAt(index);
+      if (tab != nullptr && !tab->path.isEmpty() &&
+          QFileInfo(tab->path).canonicalFilePath() == target) {
+        return tab;
+      }
+    }
+    return nullptr;
+  }
+
+  [[nodiscard]] EditorPage *findBytecodePage(const QString &origin) const {
+    if (origin.isEmpty() || editors_ == nullptr) {
+      return nullptr;
+    }
+    for (int index = 0; index < editors_->count(); ++index) {
+      EditorPage *tab = pageAt(index);
+      if (tab != nullptr && tab->bytecode && tab->originKey == origin) {
+        return tab;
+      }
+    }
+    return nullptr;
+  }
+
+  [[nodiscard]] bool pageIsBlank(const EditorPage *tab) const {
+    return tab != nullptr && !tab->dirty && tab->path.isEmpty() && tab->exampleFile.isEmpty() &&
+           !tab->bytecode && tab->editor != nullptr && tab->editor->toPlainText().isEmpty();
+  }
+
+  void activatePage(int index) {
+    page_ = pageAt(index);
+    if (page_ == nullptr) {
+      return;
+    }
     updateTitle();
+    updateCursor();
+    setExecutionUi(running_, debugging_);
+    showDiagnostics(page_->diagnostics);
+    if (!page_->path.isEmpty()) {
+      refreshProjectFiles(QFileInfo(page_->path).absolutePath());
+    } else if (!page_->bytecode && !page_->exampleFile.isEmpty()) {
+      refreshProjectFiles(libraryDirectory_);
+    }
+  }
+
+  EditorPage *addPage() {
+    auto *tab = new EditorPage(editors_);
+    tab->originKey = QString::number(reinterpret_cast<qulonglong>(tab));
+    auto *split = new QSplitter(Qt::Horizontal, tab);
+    tab->editor = new CodeEditor(split);
+    tab->hex = new QPlainTextEdit(split);
+    tab->hex->setReadOnly(true);
+    tab->hex->setLineWrapMode(QPlainTextEdit::NoWrap);
+    tab->hex->setPlaceholderText(QStringLiteral("Шістнадцятковий код"));
+    tab->hex->hide();
+    split->addWidget(tab->editor);
+    split->addWidget(tab->hex);
+    split->setStretchFactor(0, 3);
+    split->setStretchFactor(1, 2);
+    auto *layout = new QVBoxLayout(tab);
+    layout->setContentsMargins(0, 0, 0, 0);
+    layout->addWidget(split);
+    QSettings settings(QStringLiteral("Nightingale"), QStringLiteral("Nightingale"));
+    const QFont font = loadEditorFont(settings);
+    tab->editor->setFont(font);
+    tab->hex->setFont(font);
+    tab->highlighter =
+      new LineHighlighter(tab->editor->document(), tab->editor->palette().color(QPalette::Base));
+    tab->highlighter->setParent(tab);
+    tab->highlighter->applySyntaxSettings(loadSyntaxHighlightSettings(settings));
+    tab->checker = new SourceChecker(
+      tab->editor,
+      [this, tab](const ngl::core::RunResult &result) {
+        if (running_ && runPage_ == tab) {
+          return;
+        }
+        if (page_ == tab) {
+          showDiagnostics(result.diagnostics);
+          if (!tab->bytecode) {
+            ngl::core::Engine engine;
+            tab->editor->setCompletionData(engine.keywords(), result.symbols,
+                                           tab->editor->toPlainText().toStdString());
+          }
+        } else {
+          tab->diagnostics = result.diagnostics;
+          std::vector<ngl::core::Diagnostic> here;
+          for (const auto &diagnostic : result.diagnostics) {
+            if (diagnostic.path.empty() || sameFile(tab, diagnostic.path)) {
+              here.push_back(diagnostic);
+            }
+          }
+          tab->editor->setDiagnostics(here);
+        }
+      },
+      tab, 350,
+      [this, tab](const std::string &source) {
+        if (tab->bytecode) {
+          return ngl::core::RunResult{};
+        }
+        ngl::core::Engine engine;
+        return engine.check(source, entryPathOf(tab));
+      });
+    connect(tab->editor, &QPlainTextEdit::textChanged, this, [this, tab] { noteEditorEdit(tab); });
+    connect(tab->editor, &QPlainTextEdit::cursorPositionChanged, this, [this, tab] {
+      if (page_ == tab) {
+        updateCursor();
+      }
+    });
+    const auto syncScroll = [tab](QPlainTextEdit *from, QPlainTextEdit *to) {
+      connect(from->verticalScrollBar(), &QScrollBar::valueChanged, tab, [tab, from, to](int) {
+        if (tab->scrollLock) {
+          return;
+        }
+        tab->scrollLock = true;
+        const int y = from->verticalScrollBar()->value();
+        QTextBlock source = from->document()->firstBlock();
+        while (source.isValid() &&
+               from->document()->documentLayout()->blockBoundingRect(source).bottom() <= y) {
+          source = source.next();
+        }
+        const QTextBlock block = to->document()->findBlockByNumber(source.blockNumber());
+        if (block.isValid()) {
+          const int top = static_cast<int>(
+            to->document()->documentLayout()->blockBoundingRect(block).top());
+          to->verticalScrollBar()->setValue(top);
+        }
+        tab->scrollLock = false;
+      });
+    };
+    syncScroll(tab->editor, tab->hex);
+    syncScroll(tab->hex, tab->editor);
+    editors_->addTab(tab, QStringLiteral("Новий"));
+    editors_->setCurrentWidget(tab);
+    page_ = tab;
+    retitle(tab);
+    ngl::core::Engine engine;
+    tab->editor->setCompletionData(engine.keywords(), {}, {});
+    return tab;
+  }
+
+  void closePage(int index) {
+    EditorPage *tab = pageAt(index);
+    if (tab == nullptr) {
+      return;
+    }
+    if (running_ && tab == runPage_) {
+      statusLabel_->setText(QStringLiteral("Спочатку зупиніть виконання"));
+      return;
+    }
+    editors_->setCurrentIndex(index);
+    if (!confirmDiscard()) {
+      return;
+    }
+    editors_->removeTab(index);
+    tab->deleteLater();
+    if (editors_->count() == 0) {
+      addPage();
+    }
+    activatePage(editors_->currentIndex());
+  }
+
+  void presentBytecode(EditorPage *tab, const std::string &bytes) {
+    ngl::core::Engine engine;
+    const auto listing = engine.listBytecode(bytes);
+    QStringList hover;
+    QString text;
+    QString hex;
+    if (listing.status != ngl::core::RunStatus::Ok) {
+      text = QString::fromStdString(listing.message);
+      hover << text;
+      tab->hex->hide();
+    } else {
+      QStringList lines;
+      QStringList hexLines;
+      for (const auto &row : listing.rows) {
+        QString full = QString::fromStdString(row.text);
+        const QString fullHex = QString::fromStdString(row.hex);
+        if (!fullHex.isEmpty()) {
+          full += QStringLiteral("\n") + fullHex;
+        }
+        hover << full;
+        lines << shortenListingLine(QString::fromStdString(row.text));
+        hexLines << commandHex(fullHex);
+      }
+      text = lines.join(QLatin1Char('\n'));
+      hex = hexLines.join(QLatin1Char('\n'));
+      tab->hex->setPlainText(hex);
+      tab->hex->show();
+    }
+    loading_ = true;
+    tab->bytecode = true;
+    tab->bytes = bytes;
+    tab->hex->setFont(tab->editor->font());
+    tab->hex->document()->setDocumentMargin(tab->editor->document()->documentMargin());
+    tab->editor->setLineWrapMode(QPlainTextEdit::NoWrap);
+    tab->editor->setReadOnly(true);
+    tab->editor->setHoverLines(hover);
+    tab->editor->setPlainText(text);
+    loading_ = false;
+    if (tab->checker != nullptr) {
+      tab->checker->invalidate();
+    }
+  }
+
+  void presentSource(EditorPage *tab, const QString &text) {
+    loading_ = true;
+    tab->bytecode = false;
+    tab->bytes.clear();
+    tab->editor->setHoverLines({});
+    tab->editor->setLineWrapMode(QPlainTextEdit::WidgetWidth);
+    tab->editor->setReadOnly(false);
+    tab->hex->hide();
+    tab->hex->clear();
+    tab->editor->setPlainText(text);
+    loading_ = false;
   }
 
   void wakeExecution() {
@@ -653,7 +1019,7 @@ private:
       dialog.setAcceptMode(QFileDialog::AcceptSave);
       dialog.setFileMode(QFileDialog::AnyFile);
       dialog.setDefaultSuffix(QStringLiteral("слв"));
-      dialog.selectFile(path_.isEmpty() ? QStringLiteral("програма.слв") : path_);
+      dialog.selectFile(page_->path.isEmpty() ? QStringLiteral("програма.слв") : page_->path);
     } else {
       dialog.setFileMode(QFileDialog::ExistingFile);
     }
@@ -670,25 +1036,53 @@ private:
     return files.front();
   }
 
+  QString chooseBytecodeFile(const QString &suggested) {
+    QFileDialog dialog(this, QStringLiteral("Зберегти байткод"));
+    dialog.setOption(QFileDialog::DontUseNativeDialog, true);
+    dialog.setAcceptMode(QFileDialog::AcceptSave);
+    dialog.setFileMode(QFileDialog::AnyFile);
+    dialog.setNameFilter(QStringLiteral("*.слвб;;Усі файли (*)"));
+    dialog.setDefaultSuffix(QStringLiteral("слвб"));
+    dialog.setDirectory(fileDialogDirectory());
+    dialog.selectFile(suggested);
+    if (dialog.exec() != QDialog::Accepted || dialog.selectedFiles().isEmpty()) {
+      return {};
+    }
+    const QString path = dialog.selectedFiles().front();
+    QSettings settings(QStringLiteral("Nightingale"), QStringLiteral("Nightingale"));
+    settings.setValue(QStringLiteral("editor/lastDirectory"), QFileInfo(path).absolutePath());
+    return path;
+  }
+
   void showLibraryExample(const LibraryExample &example) {
     materializeLibrary();
-    const QString resource = QStringLiteral(":/examples/") + QString::fromUtf8(example.file);
-    QFile file(resource);
+    const QString fileName = QString::fromUtf8(example.file);
+    for (int index = 0; index < editors_->count(); ++index) {
+      EditorPage *tab = pageAt(index);
+      if (tab != nullptr && !tab->bytecode && tab->path.isEmpty() && tab->exampleFile == fileName) {
+        editors_->setCurrentWidget(tab);
+        return;
+      }
+    }
+    QFile file(QStringLiteral(":/examples/") + fileName);
     if (!file.open(QIODevice::ReadOnly)) {
       QMessageBox::warning(this, QStringLiteral("Соловей"),
                            QStringLiteral("Не вдалося відкрити приклад."));
       return;
     }
-    loading_ = true;
-    editor_->setPlainText(QString::fromUtf8(file.readAll()));
-    loading_ = false;
-    path_.clear();
-    exampleFile_ = QString::fromUtf8(example.file);
-    exampleTitle_ = QString::fromUtf8(example.title);
-    markClean();
+    const QString text = QString::fromUtf8(file.readAll());
+    EditorPage *tab = pageIsBlank(page_) ? page_ : addPage();
+    presentSource(tab, text);
+    tab->path.clear();
+    tab->exampleFile = fileName;
+    tab->exampleTitle = QString::fromUtf8(example.title);
+    tab->originKey = fileName;
+    markClean(tab);
+    editors_->setCurrentWidget(tab);
     refreshProjectFiles(libraryDirectory_);
+    setExecutionUi(false, false);
     if (statusLabel_ != nullptr) {
-      statusLabel_->setText(QStringLiteral("Приклад «%1»").arg(exampleTitle_));
+      statusLabel_->setText(QStringLiteral("Приклад «%1»").arg(tab->exampleTitle));
     }
   }
 
@@ -727,15 +1121,13 @@ private:
     return openPath(path);
   }
 
-  void openLibraryExample(const LibraryExample &example) {
-    if (!confirmDiscard()) {
-      return;
-    }
-    showLibraryExample(example);
-  }
+  void openLibraryExample(const LibraryExample &example) { showLibraryExample(example); }
 
   void updateCursor() {
-    const QTextCursor cursor = editor_->textCursor();
+    if (page_ == nullptr || page_->editor == nullptr || cursorLabel_ == nullptr) {
+      return;
+    }
+    const QTextCursor cursor = page_->editor->textCursor();
     const int column =
       static_cast<int>(cursor.block().text().left(cursor.positionInBlock()).toUcs4().size()) + 1;
     cursorLabel_->setText(
@@ -743,7 +1135,7 @@ private:
   }
 
   bool confirmDiscard() {
-    if (!dirty_) {
+    if (page_ == nullptr || !page_->dirty) {
       return true;
     }
     const auto answer = QMessageBox::question(
@@ -759,9 +1151,6 @@ private:
   }
 
   void openFile() {
-    if (!confirmDiscard()) {
-      return;
-    }
     const QString path = chooseProgramFile(false);
     if (path.isEmpty()) {
       return;
@@ -769,30 +1158,9 @@ private:
     openPath(path);
   }
 
-  [[nodiscard]] std::string entryPath() const {
-    if (!path_.isEmpty()) {
-      return path_.toStdString();
-    }
-    if (libraryDirectory_.isEmpty() || exampleFile_.isEmpty()) {
-      return {};
-    }
-    return QDir(libraryDirectory_).filePath(exampleFile_).toStdString();
-  }
+  [[nodiscard]] std::string entryPath() const { return entryPathOf(page_); }
 
-  [[nodiscard]] bool sameSourceFile(const std::string &path) const {
-    if (path.empty()) {
-      return true;
-    }
-    const QString target = QFileInfo(QString::fromStdString(path)).canonicalFilePath();
-    if (!path_.isEmpty()) {
-      return target == QFileInfo(path_).canonicalFilePath();
-    }
-    if (!exampleFile_.isEmpty() && !libraryDirectory_.isEmpty()) {
-      const QString example = QDir(libraryDirectory_).filePath(exampleFile_);
-      return target == QFileInfo(example).canonicalFilePath();
-    }
-    return false;
-  }
+  [[nodiscard]] bool sameSourceFile(const std::string &path) const { return sameFile(page_, path); }
 
   void refreshProjectFiles(const QString &directory) {
     if (projectFiles_ == nullptr) {
@@ -803,17 +1171,29 @@ private:
     if (directory.isEmpty() || !QDir(directory).exists()) {
       return;
     }
-    const QFileInfoList files =
-      QDir(directory).entryInfoList({QStringLiteral("*.слв")}, QDir::Files, QDir::Name);
+    const QFileInfoList files = QDir(directory).entryInfoList(
+      {QStringLiteral("*.слв"), QStringLiteral("*.слвб")}, QDir::Files, QDir::Name);
     const QString current =
-      !path_.isEmpty()
-        ? QFileInfo(path_).canonicalFilePath()
-        : (exampleFile_.isEmpty() || libraryDirectory_.isEmpty()
+      !page_->path.isEmpty()
+        ? QFileInfo(page_->path).canonicalFilePath()
+        : (page_->exampleFile.isEmpty() || libraryDirectory_.isEmpty()
              ? QString()
-             : QFileInfo(QDir(libraryDirectory_).filePath(exampleFile_)).canonicalFilePath());
+             : QFileInfo(QDir(libraryDirectory_).filePath(page_->exampleFile)).canonicalFilePath());
     for (const QFileInfo &info : files) {
       auto *item = new QListWidgetItem(info.fileName(), projectFiles_);
       item->setData(Qt::UserRole, info.absoluteFilePath());
+      bool opened = false;
+      for (int index = 0; editors_ != nullptr && index < editors_->count(); ++index) {
+        if (sameFile(pageAt(index), info.absoluteFilePath().toStdString())) {
+          opened = true;
+          break;
+        }
+      }
+      if (opened) {
+        QFont font = item->font();
+        font.setBold(true);
+        item->setFont(font);
+      }
       if (!current.isEmpty() && info.canonicalFilePath() == current) {
         projectFiles_->setCurrentItem(item);
       }
@@ -840,37 +1220,58 @@ private:
       return;
     }
     const QString next = item->data(Qt::UserRole).toString();
-    if (sameSourceFile(next.toStdString())) {
-      return;
-    }
-    if (!confirmDiscard()) {
-      refreshProjectFiles(projectDirectory_);
+    if (EditorPage *found = findPageByPath(next)) {
+      editors_->setCurrentWidget(found);
       return;
     }
     openLinkedFile(next);
   }
 
   bool openPath(const QString &path) {
+    if (EditorPage *found = findPageByPath(path)) {
+      editors_->setCurrentWidget(found);
+      return true;
+    }
     QFile file(path);
     if (!file.open(QIODevice::ReadOnly)) {
       QMessageBox::warning(this, QStringLiteral("Соловей"),
                            QStringLiteral("Не вдалося відкрити файл."));
       return false;
     }
-    loading_ = true;
-    editor_->setPlainText(QString::fromUtf8(file.readAll()));
-    loading_ = false;
-    path_ = path;
-    exampleTitle_.clear();
-    exampleFile_.clear();
-    markClean();
+    const QByteArray raw = file.readAll();
+    const std::string bytes(raw.constData(), static_cast<std::size_t>(raw.size()));
+    EditorPage *tab = pageIsBlank(page_) ? page_ : addPage();
+    if (ngl::core::isBytecode(bytes)) {
+      presentBytecode(tab, bytes);
+      if (tab->hex->isHidden()) {
+        output_->setPlainText(tab->editor->toPlainText());
+        shownOutput_ = tab->editor->toPlainText().toStdString();
+      }
+    } else {
+      presentSource(tab, QString::fromUtf8(raw));
+    }
+    tab->path = path;
+    tab->originKey = path;
+    tab->exampleTitle.clear();
+    tab->exampleFile.clear();
+    markClean(tab);
+    editors_->setCurrentWidget(tab);
     rememberPath(path);
     refreshProjectFiles(QFileInfo(path).absolutePath());
+    setExecutionUi(false, false);
+    if (tab->bytecode) {
+      showDiagnostics({});
+      statusLabel_->setText(QStringLiteral("Байткод"));
+    }
     return true;
   }
 
   bool saveFile(bool saveAs) {
-    QString path = path_;
+    if (page_->bytecode) {
+      statusLabel_->setText(QStringLiteral("Зібраний файл лише для перегляду й запуску"));
+      return false;
+    }
+    QString path = page_->path;
     if (saveAs || path.isEmpty()) {
       path = chooseProgramFile(true);
       if (path.isEmpty()) {
@@ -883,10 +1284,11 @@ private:
                            QStringLiteral("Не вдалося зберегти файл."));
       return false;
     }
-    file.write(editor_->toPlainText().toUtf8());
-    path_ = path;
-    exampleTitle_.clear();
-    exampleFile_.clear();
+    file.write(page_->editor->toPlainText().toUtf8());
+    page_->path = path;
+    page_->originKey = path;
+    page_->exampleTitle.clear();
+    page_->exampleFile.clear();
     markClean();
     statusLabel_->setText(QStringLiteral("Збережено"));
     rememberPath(path);
@@ -906,11 +1308,7 @@ private:
     const QStringList files = loadRecentFiles(settings);
     for (const QString &path : files) {
       auto *action = recentMenu_->addAction(path);
-      connect(action, &QAction::triggered, this, [this, path] {
-        if (confirmDiscard()) {
-          openPath(path);
-        }
-      });
+      connect(action, &QAction::triggered, this, [this, path] { openPath(path); });
     }
     if (files.empty()) {
       auto *empty = recentMenu_->addAction(QStringLiteral("Немає останніх файлів"));
@@ -949,66 +1347,98 @@ private:
     if (running_) {
       return;
     }
-    const std::string source = editor_->toPlainText().toStdString();
+    if (page_->bytecode) {
+      statusLabel_->setText(QStringLiteral("Це вже зібраний файл"));
+      return;
+    }
+    const std::string source = page_->editor->toPlainText().toStdString();
     const std::string entry = entryPath();
+    const QString userPath = page_->path;
+    const QString origin = page_->originKey;
+    const QString title = page_->exampleTitle;
+    const QString exampleFile = page_->exampleFile;
     statusLabel_->setText(QStringLiteral("Збирання…"));
     auto *watcher = new QFutureWatcher<ngl::core::BytecodeResult>(this);
-    connect(
-      watcher, &QFutureWatcher<ngl::core::BytecodeResult>::finished, this, [this, watcher, entry] {
-        ngl::core::BytecodeResult built;
-        bool failed = false;
-        try {
-          built = watcher->result();
-        } catch (...) {
-          failed = true;
-        }
-        watcher->deleteLater();
-        if (failed) {
-          statusLabel_->setText(QStringLiteral("Не вдалося зібрати"));
-          return;
-        }
-        if (built.status != ngl::core::RunStatus::Ok) {
-          showDiagnostics(built.diagnostics);
-          QString text;
-          if (!built.message.empty()) {
-            text += QString::fromStdString(built.message) + QLatin1Char('\n');
-          }
-          for (const auto &diagnostic : built.diagnostics) {
-            text += QString::fromStdString(ngl::core::formatDiagnostic(diagnostic));
-            text += QLatin1Char('\n');
-          }
-          output_->setPlainText(text);
-          statusLabel_->setText(QStringLiteral("Помилка"));
-          return;
-        }
-        ngl::core::Engine engine;
-              std::ostringstream listing;
-              const auto listingResult = engine.disassembleBytecode(built.bytes, listing);
-              if (listingResult.status != ngl::core::RunStatus::Ok) {
-                output_->setPlainText(QString::fromStdString(listingResult.message));
+    connect(watcher, &QFutureWatcher<ngl::core::BytecodeResult>::finished, this,
+            [this, watcher, userPath, origin, title, exampleFile] {
+              ngl::core::BytecodeResult built;
+              bool failed = false;
+              try {
+                built = watcher->result();
+              } catch (...) {
+                failed = true;
+              }
+              watcher->deleteLater();
+              if (failed) {
+                statusLabel_->setText(QStringLiteral("Не вдалося зібрати"));
+                return;
+              }
+              if (built.status != ngl::core::RunStatus::Ok) {
+                showDiagnostics(built.diagnostics);
+                QString text;
+                if (!built.message.empty()) {
+                  text += QString::fromStdString(built.message) + QLatin1Char('\n');
+                }
+                for (const auto &diagnostic : built.diagnostics) {
+                  text += QString::fromStdString(ngl::core::formatDiagnostic(diagnostic));
+                  text += QLatin1Char('\n');
+                }
+                output_->setPlainText(text);
+                shownOutput_ = text.toStdString();
                 statusLabel_->setText(QStringLiteral("Помилка"));
                 return;
               }
-              QString text = QString::fromStdString(listing.str());
-        if (entry.empty()) {
-          text.prepend(QStringLiteral("Файл байткоду не записано: програму ще не збережено.\n\n"));
-          statusLabel_->setText(QStringLiteral("Зібрано в пам'яті"));
-        } else {
-          const QString path = QString::fromStdString(ngl::core::bytecodePathFor(entry));
-          QFile file(path);
-          if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
-            text.prepend(QStringLiteral("Не вдалося записати файл байткоду.\n\n"));
-            statusLabel_->setText(QStringLiteral("Помилка"));
-          } else {
-            file.write(built.bytes.data(), static_cast<qint64>(built.bytes.size()));
-            text.prepend(QStringLiteral("Записано «%1».\n\n").arg(path));
-            statusLabel_->setText(QStringLiteral("Зібрано"));
-          }
-        }
-        output_->setPlainText(text);
-        shownOutput_ = text.toStdString();
-        showDiagnostics({});
-      });
+              QString written;
+              if (!userPath.isEmpty()) {
+                written =
+                  QString::fromStdString(ngl::core::bytecodePathFor(userPath.toStdString()));
+              } else if (EditorPage *previous = findBytecodePage(origin);
+                         previous != nullptr && !previous->path.isEmpty()) {
+                written = previous->path;
+              } else {
+                const QString suggested =
+                  exampleFile.isEmpty()
+                    ? QStringLiteral("програма.слвб")
+                    : QFileInfo(QString::fromStdString(
+                                    ngl::core::bytecodePathFor(exampleFile.toStdString())))
+                          .fileName();
+                written = chooseBytecodeFile(suggested);
+              }
+              QString note = QStringLiteral("Файл байткоду не вибрано.");
+              if (!written.isEmpty()) {
+                QFile file(written);
+                if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+                  note = QStringLiteral("Не вдалося записати файл байткоду.");
+                  written.clear();
+                } else {
+                  file.write(built.bytes.data(), static_cast<qint64>(built.bytes.size()));
+                  note = QStringLiteral("Записано «%1».").arg(written);
+                  refreshProjectFiles(QFileInfo(written).absolutePath());
+                }
+              }
+              EditorPage *tab = nullptr;
+              if (!written.isEmpty()) {
+                tab = findPageByPath(written);
+              }
+              if (tab == nullptr) {
+                tab = findBytecodePage(origin);
+              }
+              if (tab == nullptr) {
+                tab = addPage();
+              }
+              presentBytecode(tab, built.bytes);
+              tab->path = written;
+              tab->exampleFile.clear();
+              tab->exampleTitle = title;
+              tab->originKey = origin.isEmpty() ? written : origin;
+              markClean(tab);
+              editors_->setCurrentWidget(tab);
+              output_->setPlainText(note);
+              shownOutput_ = note.toStdString();
+              showDiagnostics({});
+              statusLabel_->setText(written.isEmpty() ? QStringLiteral("Файл не вибрано")
+                                                      : QStringLiteral("Зібрано"));
+            });
     watcher->setFuture(QtConcurrent::run([source, entry] {
       ngl::core::Engine engine;
       return engine.buildBytecode(source, entry);
@@ -1019,8 +1449,13 @@ private:
     if (running_) {
       return;
     }
-    checker_->invalidate();
-    runningRevision_ = checker_->revision();
+    if (page_->bytecode) {
+      statusLabel_->setText(QStringLiteral("Зібраний файл запускається без налагодження"));
+      return;
+    }
+    runPage_ = page_;
+    page_->checker->invalidate();
+    runningRevision_ = page_->checker->revision();
     joinWorker();
     stop_.store(false);
     shared_ = std::make_shared<SharedRun>();
@@ -1029,15 +1464,15 @@ private:
     output_->clear();
     errors_->clear();
     debugValues_->clear();
-    editor_->setDebugLine(0);
+    page_->editor->setDebugLine(0);
     setExecutionUi(true, true);
     statusLabel_->setText(QStringLiteral("Налагодження…"));
 
-    const std::string source = editor_->toPlainText().toStdString();
+    const std::string source = page_->editor->toPlainText().toStdString();
     const std::string input = input_->toPlainText().toStdString();
     const std::string entry = entryPath();
     ngl::core::DebugOptions options;
-    for (const int line : editor_->breakpoints()) {
+    for (const int line : page_->editor->breakpoints()) {
       options.breakpoints.push_back(line);
     }
     options.stopOnStart = true;
@@ -1081,26 +1516,32 @@ private:
     if (running_) {
       return;
     }
-    checker_->invalidate();
-    runningRevision_ = checker_->revision();
+    runPage_ = page_;
+    page_->checker->invalidate();
+    runningRevision_ = page_->checker->revision();
     joinWorker();
     stop_.store(false);
     shared_ = std::make_shared<SharedRun>();
     shownOutput_.clear();
     output_->clear();
     errors_->clear();
-    editor_->setDebugLine(0);
+    page_->editor->setDebugLine(0);
     setExecutionUi(true, false);
     statusLabel_->setText(QStringLiteral("Виконується…"));
-    const std::string source = editor_->toPlainText().toStdString();
+    const std::string source = page_->editor->toPlainText().toStdString();
     const std::string input = input_->toPlainText().toStdString();
     const std::string entry = entryPath();
+    const bool bytecode = page_->bytecode;
+    const std::string bytes = page_->bytes;
     auto shared = shared_;
     timer_->start();
-    worker_ = std::thread([shared, source, input, entry, this] {
+    worker_ = std::thread([shared, source, input, entry, bytecode, bytes, this] {
       SharedBuf buffer(shared);
       std::ostream stream(&buffer);
-      const auto result = runEditorProgram(source, input, stream, &stop_, entry);
+      std::istringstream inputStream(input);
+      ngl::core::Engine engine;
+      const auto result = bytecode ? engine.runBytecode(bytes, stream, &stop_, &inputStream)
+                                   : runEditorProgram(source, input, stream, &stop_, entry);
       std::lock_guard<std::mutex> lock(shared->mutex);
       shared->diagnostics = result.diagnostics;
       shared->status = result.status;
@@ -1135,15 +1576,15 @@ private:
       cursor.movePosition(QTextCursor::End);
       output_->setTextCursor(cursor);
     }
-    if (debugPaused) {
+    if (debugPaused && runPage_ != nullptr && runPage_->editor != nullptr) {
       showDebugSnapshot(debugSnapshot);
-      if (sameSourceFile(debugSnapshot.path)) {
-        if (editor_->debugLine() != debugSnapshot.line) {
-          editor_->setDebugLine(debugSnapshot.line);
+      if (sameFile(runPage_, debugSnapshot.path)) {
+        if (runPage_->editor->debugLine() != debugSnapshot.line) {
+          runPage_->editor->setDebugLine(debugSnapshot.line);
         }
         statusLabel_->setText(QStringLiteral("Пауза на рядку %1").arg(debugSnapshot.line));
       } else {
-        editor_->setDebugLine(0);
+        runPage_->editor->setDebugLine(0);
         statusLabel_->setText(
           QStringLiteral("Пауза у %1, рядок %2")
             .arg(QFileInfo(QString::fromStdString(debugSnapshot.path)).fileName())
@@ -1153,19 +1594,27 @@ private:
     if (!done) {
       return;
     }
-    editor_->setDebugLine(0);
+    EditorPage *tab = runPage_ != nullptr ? runPage_ : page_;
+    if (tab != nullptr && tab->editor != nullptr) {
+      tab->editor->setDebugLine(0);
+    }
     timer_->stop();
     setExecutionUi(false, false);
-    const bool changed = checker_->revision() != runningRevision_;
-    if (!changed) {
-      showDiagnostics(diagnostics);
-      for (int index = 0; index < errors_->count(); ++index) {
-        QListWidgetItem *item = errors_->item(index);
-        const QString target = item->data(Qt::UserRole + 2).toString();
-        if (!target.isEmpty() && !sameSourceFile(target.toStdString())) {
-          jumpTo(item);
-          break;
+    const bool changed =
+      tab != nullptr && tab->checker != nullptr && tab->checker->revision() != runningRevision_;
+    if (!changed && tab != nullptr) {
+      if (page_ == tab) {
+        showDiagnostics(diagnostics);
+        for (int index = 0; index < errors_->count(); ++index) {
+          QListWidgetItem *item = errors_->item(index);
+          const QString target = item->data(Qt::UserRole + 2).toString();
+          if (!target.isEmpty() && !sameFile(tab, target.toStdString())) {
+            jumpTo(item);
+            break;
+          }
         }
+      } else {
+        tab->diagnostics = diagnostics;
       }
     }
     if (status == ngl::core::RunStatus::Stopped) {
@@ -1181,7 +1630,9 @@ private:
         this, QStringLiteral("Текст змінено"),
         QStringLiteral(
           "Текст змінився під час виконання. Результат стосується попередньої версії."));
-      checker_->schedule();
+      if (tab != nullptr && tab->checker != nullptr) {
+        tab->checker->schedule();
+      }
     }
   }
 
@@ -1204,6 +1655,10 @@ private:
   }
 
   void showDiagnostics(const std::vector<ngl::core::Diagnostic> &diagnostics) {
+    if (page_ == nullptr || page_->editor == nullptr) {
+      return;
+    }
+    page_->diagnostics = diagnostics;
     std::vector<ngl::core::Diagnostic> here;
     here.reserve(diagnostics.size());
     errors_->clear();
@@ -1218,7 +1673,7 @@ private:
       }
       errors_->addItem(item);
     }
-    editor_->setDiagnostics(here);
+    page_->editor->setDiagnostics(here);
   }
 
   void jumpTo(QListWidgetItem *item) {
@@ -1227,28 +1682,25 @@ private:
     }
     const QString target = item->data(Qt::UserRole + 2).toString();
     if (!target.isEmpty() && !sameSourceFile(target.toStdString())) {
-      if (!confirmDiscard()) {
-        return;
-      }
       if (!openLinkedFile(target)) {
         return;
       }
     }
     const int line = item->data(Qt::UserRole).toInt();
     const int column = item->data(Qt::UserRole + 1).toInt();
-    const QTextBlock block = editor_->document()->findBlockByNumber(line - 1);
+    const QTextBlock block = page_->editor->document()->findBlockByNumber(line - 1);
     if (!block.isValid()) {
       return;
     }
-    QTextCursor cursor(editor_->document());
-    cursor.setPosition(editor_->sourcePosition(line, column));
-    editor_->setTextCursor(cursor);
-    editor_->centerCursor();
-    editor_->setFocus();
+    QTextCursor cursor(page_->editor->document());
+    cursor.setPosition(page_->editor->sourcePosition(line, column));
+    page_->editor->setTextCursor(cursor);
+    page_->editor->centerCursor();
+    page_->editor->setFocus();
   }
 
   void showContextHelp() {
-    QTextCursor cursor = editor_->textCursor();
+    QTextCursor cursor = page_->editor->textCursor();
     const QString block = cursor.block().text();
     const int position = cursor.positionInBlock();
     QString word;
@@ -1279,7 +1731,9 @@ private:
     }
   }
 
-  CodeEditor *editor_ = nullptr;
+  QTabWidget *editors_ = nullptr;
+  EditorPage *page_ = nullptr;
+  EditorPage *runPage_ = nullptr;
   LanguageHelp *help_ = nullptr;
   QPlainTextEdit *output_ = nullptr;
   QPlainTextEdit *input_ = nullptr;
@@ -1304,18 +1758,12 @@ private:
   QMenu *recentMenu_ = nullptr;
   QLineEdit *searchInput_ = nullptr;
   QLineEdit *replaceInput_ = nullptr;
-  LineHighlighter *highlighter_ = nullptr;
-  SourceChecker *checker_ = nullptr;
   std::uint64_t runningRevision_ = 0;
-  QString path_;
   QString projectDirectory_;
   QString libraryDirectory_;
-  QString exampleFile_;
-  bool dirty_ = false;
-  QString cleanText_;
-  QString exampleTitle_;
   bool loading_ = false;
   bool running_ = false;
+  bool debugging_ = false;
   std::string shownOutput_;
   std::atomic<bool> stop_{false};
   std::shared_ptr<SharedRun> shared_;

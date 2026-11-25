@@ -56,17 +56,22 @@ demonstrates lists, records, loops, logic, and conversions.
 текст .слв → лексер → дерево → компілятор → байткод у пам'яті → стекова машина
 ```
 
-Bytecode version 1 is written beside the source as `програма.слвб`.
+Bytecode payload version is 1. When compression makes the file smaller, the on-disk
+container is version 2: the body is zlib-compressed and expanded on open.
+Uncompressed version 1 files still load.
 `nightingale --зібрати програма.слв` creates that file. `--розібрати` prints the same
 text for the source and for the bytecode file. `nightingale програма.слвб` runs the
 bytecode and does not compile the source again; error messages still keep the
 stored line. A different bytecode version is rejected and not executed. The editor
-menu “Виконання → Зібрати” writes the file and shows the listing in the output
-pane. Run still executes the text in the window.
+opens each file in its own tab. “Виконання → Зібрати” writes `.слвб` beside a saved
+source and opens that file in a new tab, with the listing on the left and the
+hex encoding of each row on the right. A library example has no user folder, so its
+bytecode stays in the tab. Run on a `.слв` tab still executes the text in that tab.
 `--розібрати` prints the in-memory program too. Each instruction keeps a source span. The machine
 checks a stop flag between instructions, which is how the editor halts a run.
 
 Values are dynamic: number, text, bool (`так` / `ні`), list, record, and empty.
+A decimal is `3.5` or `3,5` with no space. The period after the number ends the sentence.
 Unknown names and the wrong number of arguments are rejected before execution.
 
 ## Checking And Bytecode

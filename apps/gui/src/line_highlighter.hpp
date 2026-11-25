@@ -98,7 +98,8 @@ protected:
         while (index < length && text.at(index).isDigit()) {
           ++index;
         }
-        if (index + 1 < length && text.at(index) == QLatin1Char('.') &&
+        if (index + 1 < length &&
+            (text.at(index) == QLatin1Char('.') || text.at(index) == QLatin1Char(',')) &&
             text.at(index + 1).isDigit()) {
           index += 2;
           while (index < length && text.at(index).isDigit()) {

@@ -25,6 +25,24 @@ TEST_CASE("Lexer reads a simple sentence", "[lexer]") {
   requireKind(result, 5, TokenKind::End);
 }
 
+TEST_CASE("Decimal numbers use a dot or a comma without a space", "[lexer]") {
+  const auto dotted = ngl::core::lex("нехай частка це 3.5.");
+  REQUIRE(dotted.diagnostics.empty());
+  requireKind(dotted, 3, TokenKind::Number);
+  REQUIRE(dotted.tokens[3].number == 3.5);
+  requireKind(dotted, 4, TokenKind::Period);
+  const auto comma = ngl::core::lex("нехай частка це 3,5.");
+  REQUIRE(comma.diagnostics.empty());
+  requireKind(comma, 3, TokenKind::Number);
+  REQUIRE(comma.tokens[3].text == "3,5");
+  REQUIRE(comma.tokens[3].number == 3.5);
+  requireKind(comma, 4, TokenKind::Period);
+  const auto separated = ngl::core::lex("написати 1, 2.");
+  requireKind(separated, 1, TokenKind::Number);
+  requireKind(separated, 2, TokenKind::Comma);
+  requireKind(separated, 3, TokenKind::Number);
+}
+
 TEST_CASE("Lexer keeps Ukrainian names and guillemet strings", "[lexer]") {
   const auto result = ngl::core::lex("нехай ім'я це «Олена».");
   REQUIRE(result.diagnostics.empty());

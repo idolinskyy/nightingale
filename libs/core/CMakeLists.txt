@@ -16,10 +16,13 @@ target_include_directories(core_lib
     PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
 target_compile_features(core_lib PUBLIC cxx_std_23)
 
+find_package(ZLIB REQUIRED)
+
 target_link_libraries(core_lib PRIVATE
     Project::Options
     Project::Warnings
     Project::StrictWarnings
+    ZLIB::ZLIB
 )
 
 option(ENABLE_HUNSPELL "Use Hunspell for Ukrainian name forms when available" ON)

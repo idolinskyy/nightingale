@@ -162,26 +162,54 @@ namespace {
   }
 }
 
-void writeChunk(std::string &out, const CompiledProgram &program, const Chunk &chunk,
+[[nodiscard]] std::string showBytes(std::string_view bytes) {
+  std::string hex;
+  hex.reserve(bytes.size() * 3);
+  for (const char symbol : bytes) {
+    if (!hex.empty()) {
+      hex.push_back(' ');
+    }
+    hex += std::format("{:02X}", static_cast<unsigned char>(symbol));
+  }
+  return hex;
+}
+
+void writeChunk(std::vector<ListingRow> &rows, const CompiledProgram &program, const Chunk &chunk,
                 const std::string &title) {
-  out += "== " + title + " ==\n";
+  rows.push_back(ListingRow{"== " + title + " ==", {}});
   for (std::size_t index = 0; index < chunk.code.size(); ++index) {
     const Instruction &instruction = chunk.code[index];
-    out += std::format("{:04}  {:<14} {:<24} ; рядок {}, діапазон {}:{}-{}:{}\n", index,
-                       opName(instruction.op), operand(program, chunk, instruction),
-                       instruction.line, instruction.span.startLine, instruction.span.startColumn,
-                       instruction.span.endLine, instruction.span.endColumn);
+    std::string hex = showBytes(encodeInstructionBytes(instruction));
+    if (instruction.op == Op::Const && instruction.a < chunk.constants.size()) {
+      hex += "  ";
+      hex += showBytes(encodeConstantBytes(chunk.constants[instruction.a]));
+    }
+    rows.push_back(ListingRow{std::format("{:04}  {:<14} {:<24} ; рядок {}, діапазон {}:{}-{}:{}",
+                                          index, opName(instruction.op),
+                                          operand(program, chunk, instruction), instruction.line,
+                                          instruction.span.startLine, instruction.span.startColumn,
+                                          instruction.span.endLine, instruction.span.endColumn),
+                              std::move(hex)});
   }
 }
 
 } // namespace
 
+std::vector<ListingRow> bytecodeRows(const CompiledProgram &program) {
+  std::vector<ListingRow> rows;
+  writeChunk(rows, program, program.main, "програма");
+  for (const CompiledFunction &function : program.functions) {
+    writeChunk(rows, program, function.chunk,
+               "дія " + function.name + " (" + std::to_string(function.arity) + ")");
+  }
+  return rows;
+}
+
 std::string disassemble(const CompiledProgram &program) {
   std::string out;
-  writeChunk(out, program, program.main, "програма");
-  for (const CompiledFunction &function : program.functions) {
-    writeChunk(out, program, function.chunk,
-               "дія " + function.name + " (" + std::to_string(function.arity) + ")");
+  for (const ListingRow &row : bytecodeRows(program)) {
+    out += row.text;
+    out.push_back('\n');
   }
   return out;
 }

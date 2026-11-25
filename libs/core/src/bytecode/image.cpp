@@ -1,6 +1,8 @@
 #include "core/engine.hpp"
 #include "internal/pipeline.hpp"
 
+#include <zlib.h>
+
 #include <cstdint>
 #include <cstring>
 #include <string>
@@ -11,6 +13,7 @@ namespace {
 
 constexpr std::uint32_t kMaxCount = 1'000'000;
 constexpr std::uint32_t kMaxString = 16 * 1024 * 1024;
+constexpr std::uint32_t kMaxPayload = 64 * 1024 * 1024;
 
 class Writer {
 public:
@@ -37,6 +40,8 @@ public:
     u32(static_cast<std::uint32_t>(value.size()));
     bytes_.append(value);
   }
+
+  void raw(std::string_view value) { bytes_.append(value); }
 
   void field(const FieldName &name) {
     text(name.spelling);
@@ -257,63 +262,8 @@ private:
 
 } // namespace
 
-std::string encodeBytecode(const CompiledProgram &program) {
-  Writer writer;
-  for (const char byte : kBytecodeMagic) {
-    writer.u8(static_cast<std::uint8_t>(byte));
-  }
-  writer.u32(kBytecodeVersion);
-  writer.chunk(program.main);
-  writer.u32(static_cast<std::uint32_t>(program.functions.size()));
-  for (const CompiledFunction &function : program.functions) {
-    writer.text(function.name);
-    writer.text(function.key);
-    writer.text(function.origin);
-    writer.i32(function.arity);
-    writer.u32(function.localCount);
-    writer.chunk(function.chunk);
-  }
-  writer.u32(static_cast<std::uint32_t>(program.globalNames.size()));
-  for (const std::string &name : program.globalNames) {
-    writer.text(name);
-  }
-  writer.u32(static_cast<std::uint32_t>(program.fieldSymbols.size()));
-  for (const std::string &symbol : program.fieldSymbols) {
-    writer.text(symbol);
-  }
-  writer.u32(static_cast<std::uint32_t>(program.files.size()));
-  for (const std::string &file : program.files) {
-    writer.text(file);
-  }
-  return writer.take();
-}
-
-BytecodeImage decodeBytecode(std::string_view bytes) {
+BytecodeImage readProgram(Reader &reader) {
   BytecodeImage image;
-  Reader reader(bytes);
-  std::string magic;
-  magic.push_back(static_cast<char>(reader.u8()));
-  magic.push_back(static_cast<char>(reader.u8()));
-  magic.push_back(static_cast<char>(reader.u8()));
-  magic.push_back(static_cast<char>(reader.u8()));
-  if (!reader.ok()) {
-    image.message = "Файл байткоду пошкоджено.";
-    return image;
-  }
-  if (magic != kBytecodeMagic) {
-    image.message = "Файл не є байткодом Солов'я.";
-    return image;
-  }
-  const std::uint32_t version = reader.u32();
-  if (!reader.ok()) {
-    image.message = reader.message();
-    return image;
-  }
-  if (version != kBytecodeVersion) {
-    image.message = "Цей файл зібрано версією байткоду " + std::to_string(version) +
-                    ", а програма читає версію " + std::to_string(kBytecodeVersion) + ".";
-    return image;
-  }
   image.program.main = reader.chunk();
   const std::uint32_t functions = reader.count();
   image.program.functions.reserve(functions);
@@ -349,6 +299,152 @@ BytecodeImage decodeBytecode(std::string_view bytes) {
   }
   image.ok = true;
   return image;
+}
+
+[[nodiscard]] std::string compressPayload(std::string_view payload) {
+  if (payload.empty() || payload.size() > kMaxPayload) {
+    return {};
+  }
+  z_stream stream{};
+  if (deflateInit(&stream, Z_BEST_COMPRESSION) != Z_OK) {
+    return {};
+  }
+  std::string output(deflateBound(&stream, static_cast<uLong>(payload.size())), '\0');
+  stream.next_in = reinterpret_cast<Bytef *>(const_cast<char *>(payload.data()));
+  stream.avail_in = static_cast<uInt>(payload.size());
+  stream.next_out = reinterpret_cast<Bytef *>(output.data());
+  stream.avail_out = static_cast<uInt>(output.size());
+  const int result = deflate(&stream, Z_FINISH);
+  const uLong produced = stream.total_out;
+  deflateEnd(&stream);
+  if (result != Z_STREAM_END) {
+    return {};
+  }
+  output.resize(produced);
+  return output;
+}
+
+[[nodiscard]] std::string decompressPayload(std::string_view packed, std::uint32_t rawSize) {
+  if (rawSize == 0 || rawSize > kMaxPayload || packed.empty()) {
+    return {};
+  }
+  std::string output(rawSize, '\0');
+  z_stream stream{};
+  if (inflateInit(&stream) != Z_OK) {
+    return {};
+  }
+  stream.next_in = reinterpret_cast<Bytef *>(const_cast<char *>(packed.data()));
+  stream.avail_in = static_cast<uInt>(packed.size());
+  stream.next_out = reinterpret_cast<Bytef *>(output.data());
+  stream.avail_out = rawSize;
+  const int result = inflate(&stream, Z_FINISH);
+  const bool complete =
+    result == Z_STREAM_END && stream.total_out == rawSize && stream.total_in == packed.size();
+  inflateEnd(&stream);
+  if (!complete) {
+    return {};
+  }
+  return output;
+}
+
+std::uint32_t readU32(std::string_view bytes, std::size_t offset) {
+  std::uint32_t value = 0;
+  for (int shift = 0; shift < 32; shift += 8) {
+    value |= static_cast<std::uint32_t>(static_cast<unsigned char>(bytes[offset++])) << shift;
+  }
+  return value;
+}
+
+std::string encodeInstructionBytes(const Instruction &instruction) {
+  Writer writer;
+  writer.instruction(instruction);
+  return writer.take();
+}
+
+std::string encodeConstantBytes(const Constant &constant) {
+  Writer writer;
+  writer.constant(constant);
+  return writer.take();
+}
+
+std::string encodePayload(const CompiledProgram &program) {
+  Writer writer;
+  writer.chunk(program.main);
+  writer.u32(static_cast<std::uint32_t>(program.functions.size()));
+  for (const CompiledFunction &function : program.functions) {
+    writer.text(function.name);
+    writer.text(function.key);
+    writer.text(function.origin);
+    writer.i32(function.arity);
+    writer.u32(function.localCount);
+    writer.chunk(function.chunk);
+  }
+  writer.u32(static_cast<std::uint32_t>(program.globalNames.size()));
+  for (const std::string &name : program.globalNames) {
+    writer.text(name);
+  }
+  writer.u32(static_cast<std::uint32_t>(program.fieldSymbols.size()));
+  for (const std::string &symbol : program.fieldSymbols) {
+    writer.text(symbol);
+  }
+  writer.u32(static_cast<std::uint32_t>(program.files.size()));
+  for (const std::string &file : program.files) {
+    writer.text(file);
+  }
+  return writer.take();
+}
+
+std::string encodeBytecode(const CompiledProgram &program) {
+  const std::string payload = encodePayload(program);
+  const std::string compressed = compressPayload(payload);
+  Writer writer;
+  for (const char byte : kBytecodeMagic) {
+    writer.u8(static_cast<std::uint8_t>(byte));
+  }
+  if (!compressed.empty() && compressed.size() + sizeof(std::uint32_t) < payload.size()) {
+    writer.u32(kBytecodeCompressedVersion);
+    writer.u32(static_cast<std::uint32_t>(payload.size()));
+    writer.raw(compressed);
+  } else {
+    writer.u32(kBytecodeVersion);
+    writer.raw(payload);
+  }
+  return writer.take();
+}
+
+BytecodeImage decodeBytecode(std::string_view bytes) {
+  BytecodeImage image;
+  if (bytes.size() < 8) {
+    image.message = "Файл байткоду пошкоджено.";
+    return image;
+  }
+  if (bytes.substr(0, 4) != kBytecodeMagic) {
+    image.message = "Файл не є байткодом Солов'я.";
+    return image;
+  }
+  const std::uint32_t version = readU32(bytes, 4);
+  if (version == kBytecodeCompressedVersion) {
+    if (bytes.size() < 12) {
+      image.message = "Файл байткоду пошкоджено.";
+      return image;
+    }
+    const std::uint32_t rawSize = readU32(bytes, 8);
+    const std::string payload = decompressPayload(bytes.substr(12), rawSize);
+    if (payload.empty()) {
+      image.message = "Файл байткоду пошкоджено.";
+      return image;
+    }
+    Reader reader(payload);
+    return readProgram(reader);
+  }
+  if (version != kBytecodeVersion) {
+    image.message = "Цей файл зібрано версією байткоду " + std::to_string(version) +
+                    ", а програма читає версії " + std::to_string(kBytecodeVersion) + " і " +
+                    std::to_string(kBytecodeCompressedVersion) + ".";
+    return image;
+  }
+  Reader reader(bytes.substr(8));
+  return readProgram(reader);
 }
 
 } // namespace ngl::core
