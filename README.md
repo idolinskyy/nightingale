@@ -56,8 +56,14 @@ demonstrates lists, records, loops, logic, and conversions.
 текст .слв → лексер → дерево → компілятор → байткод у пам'яті → стекова машина
 ```
 
-Bytecode is not written to a file while the instruction set is still moving.
-`--розібрати` prints it. Each instruction keeps a source span. The machine
+Bytecode version 1 is written beside the source as `програма.слвб`.
+`nightingale --зібрати програма.слв` creates that file. `--розібрати` prints the same
+text for the source and for the bytecode file. `nightingale програма.слвб` runs the
+bytecode and does not compile the source again; error messages still keep the
+stored line. A different bytecode version is rejected and not executed. The editor
+menu “Виконання → Зібрати” writes the file and shows the listing in the output
+pane. Run still executes the text in the window.
+`--розібрати` prints the in-memory program too. Each instruction keeps a source span. The machine
 checks a stop flag between instructions, which is how the editor halts a run.
 
 Values are dynamic: number, text, bool (`так` / `ні`), list, record, and empty.
@@ -222,14 +228,15 @@ byte. Indices start at one; zero, fractional, empty, out-of-range indices and
 non-text values produce runtime errors. A grapheme consisting of several code
 points, such as a letter followed by a combining mark, occupies several positions.
 
-Not in this version: modules, custom types, a free case system, a bytecode
-file format, a debugger, and completion.
+Not in this version: modules, custom types, a free case system, and a language server.
 
 ## Command
 
 ```sh
 ./build/gui/apps/cli/nightingale examples/привітання.слв
-./build/gui/apps/cli/nightingale --розібрати examples/привітання.слв
+./build/gui/apps/cli/nightingale --зібрати examples/привітання.слв
+./build/gui/apps/cli/nightingale --розібрати examples/привітання.слвб
+./build/gui/apps/cli/nightingale examples/привітання.слвб
 ./build/gui/apps/cli/nightingale examples/можливості.слв
 ./build/gui/apps/cli/nightingale
 ```

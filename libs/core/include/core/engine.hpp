@@ -3,10 +3,12 @@
 #include "core/diagnostic.hpp"
 
 #include <atomic>
+#include <cstdint>
 #include <iosfwd>
 #include <memory>
 #include <optional>
 #include <ostream>
+#include <string>
 #include <string_view>
 
 namespace ngl::core {
@@ -36,6 +38,13 @@ struct FormatResult {
   std::string text;
 };
 
+struct BytecodeResult {
+  RunStatus status = RunStatus::Ok;
+  std::string message;
+  std::vector<Diagnostic> diagnostics;
+  std::string bytes;
+};
+
 class Engine {
 public:
   [[nodiscard]] RunResult check(std::string_view source, std::string_view entryPath = {}) const;
@@ -61,6 +70,34 @@ public:
 
   [[nodiscard]] RunResult disassemble(std::string_view source, std::ostream &output,
                                       std::string_view entryPath = {}) const;
+
+  [[nodiscard]] BytecodeResult buildBytecode(std::string_view source,
+                                             std::string_view entryPath = {}) const;
+  [[nodiscard]] RunResult runBytecode(std::string_view bytes, std::ostream &output,
+                                      const std::atomic<bool> *stop = nullptr,
+                                      std::istream *input = nullptr) const;
+  [[nodiscard]] RunResult disassembleBytecode(std::string_view bytes, std::ostream &output) const;
 };
+
+inline constexpr std::uint32_t kBytecodeVersion = 1;
+inline constexpr std::string_view kBytecodeMagic = "SLVB";
+
+[[nodiscard]] inline bool isBytecode(std::string_view bytes) {
+  return bytes.size() >= kBytecodeMagic.size() &&
+         bytes.substr(0, kBytecodeMagic.size()) == kBytecodeMagic;
+}
+
+// «програма.слв» стає «програма.слвб» у тій самій теці.
+[[nodiscard]] inline std::string bytecodePathFor(std::string_view sourcePath) {
+  constexpr std::string_view sourceSuffix = ".слв";
+  std::string path(sourcePath);
+  if (path.size() >= sourceSuffix.size() &&
+      path.compare(path.size() - sourceSuffix.size(), sourceSuffix.size(), sourceSuffix) == 0) {
+    path += "б";
+    return path;
+  }
+  path += ".слвб";
+  return path;
+}
 
 } // namespace ngl::core

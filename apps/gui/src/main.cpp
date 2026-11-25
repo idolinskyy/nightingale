@@ -40,6 +40,7 @@
 #include <condition_variable>
 #include <memory>
 #include <mutex>
+#include <sstream>
 #include <streambuf>
 #include <string>
 #include <thread>
@@ -161,6 +162,8 @@ public:
     assignIcon(saveAsAction, "save");
     runAction_ = new QAction(QStringLiteral("Запустити"), this);
     assignIcon(runAction_, "play");
+    assembleAction_ = new QAction(QStringLiteral("Зібрати"), this);
+    assignIcon(assembleAction_, "file-plus");
     debugRunAction_ = new QAction(QStringLiteral("Налагодити"), this);
     debugRunAction_->setShortcut(Qt::Key_F6);
     assignIcon(debugRunAction_, "bug");
@@ -209,6 +212,7 @@ public:
     assignIcon(declarationAction, "book-open");
     auto *runMenu = menuBar()->addMenu(QStringLiteral("Виконання"));
     runMenu->addAction(runAction_);
+    runMenu->addAction(assembleAction_);
     runMenu->addAction(debugRunAction_);
     runMenu->addAction(stopAction_);
     runMenu->addSeparator();
@@ -306,6 +310,7 @@ public:
     });
     connect(declarationAction, &QAction::triggered, this, [this] { goToDeclaration(); });
     connect(runAction_, &QAction::triggered, this, [this] { runProgram(); });
+    connect(assembleAction_, &QAction::triggered, this, [this] { assembleProgram(); });
     connect(debugRunAction_, &QAction::triggered, this, [this] { runDebugProgram(); });
     connect(stopAction_, &QAction::triggered, this,
             [this] { stopDebug(ngl::core::DebugCommand::Stop); });
@@ -543,6 +548,7 @@ private:
   void setExecutionUi(bool running, bool debugging) {
     running_ = running;
     runAction_->setEnabled(!running);
+    assembleAction_->setEnabled(!running);
     debugRunAction_->setEnabled(!running);
     stopAction_->setEnabled(running);
     const bool stepping = running && debugging;
@@ -939,6 +945,76 @@ private:
     sendDebugCommand(ngl::core::DebugCommand::Stop);
   }
 
+  void assembleProgram() {
+    if (running_) {
+      return;
+    }
+    const std::string source = editor_->toPlainText().toStdString();
+    const std::string entry = entryPath();
+    statusLabel_->setText(QStringLiteral("Збирання…"));
+    auto *watcher = new QFutureWatcher<ngl::core::BytecodeResult>(this);
+    connect(
+      watcher, &QFutureWatcher<ngl::core::BytecodeResult>::finished, this, [this, watcher, entry] {
+        ngl::core::BytecodeResult built;
+        bool failed = false;
+        try {
+          built = watcher->result();
+        } catch (...) {
+          failed = true;
+        }
+        watcher->deleteLater();
+        if (failed) {
+          statusLabel_->setText(QStringLiteral("Не вдалося зібрати"));
+          return;
+        }
+        if (built.status != ngl::core::RunStatus::Ok) {
+          showDiagnostics(built.diagnostics);
+          QString text;
+          if (!built.message.empty()) {
+            text += QString::fromStdString(built.message) + QLatin1Char('\n');
+          }
+          for (const auto &diagnostic : built.diagnostics) {
+            text += QString::fromStdString(ngl::core::formatDiagnostic(diagnostic));
+            text += QLatin1Char('\n');
+          }
+          output_->setPlainText(text);
+          statusLabel_->setText(QStringLiteral("Помилка"));
+          return;
+        }
+        ngl::core::Engine engine;
+              std::ostringstream listing;
+              const auto listingResult = engine.disassembleBytecode(built.bytes, listing);
+              if (listingResult.status != ngl::core::RunStatus::Ok) {
+                output_->setPlainText(QString::fromStdString(listingResult.message));
+                statusLabel_->setText(QStringLiteral("Помилка"));
+                return;
+              }
+              QString text = QString::fromStdString(listing.str());
+        if (entry.empty()) {
+          text.prepend(QStringLiteral("Файл байткоду не записано: програму ще не збережено.\n\n"));
+          statusLabel_->setText(QStringLiteral("Зібрано в пам'яті"));
+        } else {
+          const QString path = QString::fromStdString(ngl::core::bytecodePathFor(entry));
+          QFile file(path);
+          if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+            text.prepend(QStringLiteral("Не вдалося записати файл байткоду.\n\n"));
+            statusLabel_->setText(QStringLiteral("Помилка"));
+          } else {
+            file.write(built.bytes.data(), static_cast<qint64>(built.bytes.size()));
+            text.prepend(QStringLiteral("Записано «%1».\n\n").arg(path));
+            statusLabel_->setText(QStringLiteral("Зібрано"));
+          }
+        }
+        output_->setPlainText(text);
+        shownOutput_ = text.toStdString();
+        showDiagnostics({});
+      });
+    watcher->setFuture(QtConcurrent::run([source, entry] {
+      ngl::core::Engine engine;
+      return engine.buildBytecode(source, entry);
+    }));
+  }
+
   void runDebugProgram() {
     if (running_) {
       return;
@@ -1214,6 +1290,7 @@ private:
   QLabel *cursorLabel_ = nullptr;
   QLabel *statusLabel_ = nullptr;
   QAction *runAction_ = nullptr;
+  QAction *assembleAction_ = nullptr;
   QAction *debugRunAction_ = nullptr;
   QAction *stopAction_ = nullptr;
   QAction *debugContinueAction_ = nullptr;

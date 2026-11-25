@@ -5,6 +5,7 @@ add_library(core_lib
     src/frontend/parser.cpp
     src/bytecode/compiler.cpp
     src/bytecode/disassemble.cpp
+    src/bytecode/image.cpp
     src/vm/vm.cpp
     src/engine.cpp)
 

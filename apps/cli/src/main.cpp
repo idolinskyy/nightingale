@@ -10,7 +10,9 @@ namespace {
 void printHelp() {
   std::println("Соловей — інтерпретатор керованої української.");
   std::println("  nightingale файл.слв           виконати програму");
-  std::println("  nightingale --розібрати файл  показати байткод");
+  std::println("  nightingale файл.слвб         виконати зібраний байткод");
+  std::println("  nightingale --зібрати файл    записати поруч файл.слвб");
+  std::println("  nightingale --розібрати файл  показати байткод джерела або зібраного файлу");
   std::println("  nightingale --налагоджувати файл [--точка рядок...] зупинити й оглянути стан");
   std::println("  nightingale                   діалог рядок за рядком");
   std::println("У діалозі «скасувати» відкидає незавершене речення.");
@@ -18,13 +20,16 @@ void printHelp() {
     "Речення «включити» бере шлях від файлу з цим реченням, а в діалозі — від поточної теки.");
 }
 
-std::string readFile(const std::string &path, std::string &error) {
+std::string readRaw(const std::string &path, std::string &error) {
   std::ifstream input(path, std::ios::binary);
   if (!input) {
     error = "Не вдалося відкрити файл «" + path + "».";
     return {};
   }
-  std::string source((std::istreambuf_iterator<char>(input)), std::istreambuf_iterator<char>());
+  return std::string((std::istreambuf_iterator<char>(input)), std::istreambuf_iterator<char>());
+}
+
+std::string withoutBom(std::string source) {
   if (source.size() >= 3 && static_cast<unsigned char>(source[0]) == 0xEF &&
       static_cast<unsigned char>(source[1]) == 0xBB &&
       static_cast<unsigned char>(source[2]) == 0xBF) {
@@ -34,6 +39,9 @@ std::string readFile(const std::string &path, std::string &error) {
 }
 
 void printDiagnostics(const ngl::core::RunResult &result) {
+  if (!result.message.empty()) {
+    std::println(std::cerr, "{}", result.message);
+  }
   for (const auto &diagnostic : result.diagnostics) {
     std::println(std::cerr, "{}", ngl::core::formatDiagnostic(diagnostic));
   }
@@ -41,37 +49,82 @@ void printDiagnostics(const ngl::core::RunResult &result) {
 
 int runFile(const std::string &path) {
   std::string error;
-  const std::string source = readFile(path, error);
+  const std::string raw = readRaw(path, error);
   if (!error.empty()) {
     std::println(std::cerr, "{}", error);
     return 1;
   }
   ngl::core::Engine engine;
-  const auto result = engine.run(source, std::cout, nullptr, nullptr, path);
+  const ngl::core::RunResult result =
+    ngl::core::isBytecode(raw) ? engine.runBytecode(raw, std::cout)
+                               : engine.run(withoutBom(raw), std::cout, nullptr, nullptr, path);
   printDiagnostics(result);
   return result.status == ngl::core::RunStatus::Ok ? 0 : 1;
 }
 
+int assembleFile(const std::string &path) {
+  std::string error;
+  const std::string raw = readRaw(path, error);
+  if (!error.empty()) {
+    std::println(std::cerr, "{}", error);
+    return 1;
+  }
+  if (ngl::core::isBytecode(raw)) {
+    std::println(std::cerr, "Це вже зібраний файл.");
+    return 1;
+  }
+  ngl::core::Engine engine;
+  const auto built = engine.buildBytecode(withoutBom(raw), path);
+  if (built.status != ngl::core::RunStatus::Ok) {
+    ngl::core::RunResult result;
+    result.status = built.status;
+    result.diagnostics = built.diagnostics;
+    result.message = built.message;
+    printDiagnostics(result);
+    return 1;
+  }
+  const std::string outputPath = ngl::core::bytecodePathFor(path);
+  std::ofstream output(outputPath, std::ios::binary | std::ios::trunc);
+  if (!output) {
+    std::println(std::cerr, "Не вдалося записати файл «{}».", outputPath);
+    return 1;
+  }
+  output.write(built.bytes.data(), static_cast<std::streamsize>(built.bytes.size()));
+  if (!output) {
+    std::println(std::cerr, "Не вдалося записати файл «{}».", outputPath);
+    return 1;
+  }
+  std::println("Записано «{}».", outputPath);
+  return 0;
+}
+
 int disassembleFile(const std::string &path) {
   std::string error;
-  const std::string source = readFile(path, error);
+  const std::string raw = readRaw(path, error);
   if (!error.empty()) {
     std::println(std::cerr, "{}", error);
     return 1;
   }
   ngl::core::Engine engine;
-  const auto result = engine.disassemble(source, std::cout, path);
+  const auto result = ngl::core::isBytecode(raw)
+                        ? engine.disassembleBytecode(raw, std::cout)
+                        : engine.disassemble(withoutBom(raw), std::cout, path);
   printDiagnostics(result);
   return result.status == ngl::core::RunStatus::Ok ? 0 : 1;
 }
 
 int debugFile(const std::string &path, const ngl::core::DebugOptions &options) {
   std::string error;
-  const std::string source = readFile(path, error);
+  const std::string raw = readRaw(path, error);
   if (!error.empty()) {
     std::println(std::cerr, "{}", error);
     return 1;
   }
+  if (ngl::core::isBytecode(raw)) {
+    std::println(std::cerr, "Налагодження зібраного файлу ще не підтримується.");
+    return 1;
+  }
+  const std::string source = withoutBom(raw);
 
   ngl::core::Engine engine;
   ngl::core::DebugOptions debugOptions = options;
@@ -158,6 +211,13 @@ int main(int argc, char **argv) {
   if (argument == "--допомога" || argument == "--help" || argument == "-h") {
     printHelp();
     return 0;
+  }
+  if (argument == "--зібрати") {
+    if (argc < 3) {
+      std::println(std::cerr, "Після --зібрати потрібен файл.");
+      return 1;
+    }
+    return assembleFile(argv[2]);
   }
   if (argument == "--розібрати") {
     if (argc < 3) {

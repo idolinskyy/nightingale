@@ -50,6 +50,15 @@ struct CompileResult {
 
 [[nodiscard]] std::string disassemble(const CompiledProgram &program);
 
+struct BytecodeImage {
+  bool ok = false;
+  std::string message;
+  CompiledProgram program;
+};
+
+[[nodiscard]] std::string encodeBytecode(const CompiledProgram &program);
+[[nodiscard]] BytecodeImage decodeBytecode(std::string_view bytes);
+
 struct ExecResult {
   RunStatus status = RunStatus::Ok;
   std::vector<Diagnostic> diagnostics;

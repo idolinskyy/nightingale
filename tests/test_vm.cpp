@@ -1587,3 +1587,95 @@ TEST_CASE("Include stitches files from the including directory", "[vm]") {
 
   std::filesystem::remove_all(root);
 }
+
+TEST_CASE("Bytecode file round-trips and rejects a foreign version", "[vm]") {
+  const std::string source = "нехай точка це запис з x 1 та y 2.\n"
+                             "дія площа з шириною та висотою дає\n"
+                             "повернути ширина * висота.\n"
+                             "кінець.\n"
+                             "якщо поле x у точка = 1 тоді\n"
+                             "написати площа з 3 та 4.\n"
+                             "кінець.\n";
+  ngl::core::Engine engine;
+  std::ostringstream fromSource;
+  REQUIRE(engine.disassemble(source, fromSource).status == ngl::core::RunStatus::Ok);
+  const auto built = engine.buildBytecode(source);
+  REQUIRE(built.status == ngl::core::RunStatus::Ok);
+  REQUIRE(ngl::core::isBytecode(built.bytes));
+  REQUIRE(ngl::core::bytecodePathFor("привітання.слв") == "привітання.слвб");
+  REQUIRE(ngl::core::bytecodePathFor("нотатка.txt") == "нотатка.txt.слвб");
+
+  std::ostringstream fromImage;
+  REQUIRE(engine.disassembleBytecode(built.bytes, fromImage).status == ngl::core::RunStatus::Ok);
+  REQUIRE(fromImage.str() == fromSource.str());
+
+  std::ostringstream ranSource;
+  std::ostringstream ranImage;
+  REQUIRE(engine.run(source, ranSource).status == ngl::core::RunStatus::Ok);
+  REQUIRE(engine.runBytecode(built.bytes, ranImage).status == ngl::core::RunStatus::Ok);
+  REQUIRE(ranImage.str() == ranSource.str());
+  REQUIRE(ranImage.str() == "12\n");
+
+  const auto crash = engine.buildBytecode("написати 1 / 0.\n");
+  REQUIRE(crash.status == ngl::core::RunStatus::Ok);
+  std::ostringstream crashOut;
+  const auto crashRun = engine.runBytecode(crash.bytes, crashOut);
+  REQUIRE(crashRun.status == ngl::core::RunStatus::Error);
+  REQUIRE(crashOut.str().empty());
+  REQUIRE(crashRun.message.empty());
+  REQUIRE(crashRun.diagnostics.front().line == 1);
+
+  std::string foreign = crash.bytes;
+  REQUIRE(foreign.size() > 8);
+  foreign[4] = static_cast<char>(99);
+  foreign[5] = 0;
+  foreign[6] = 0;
+  foreign[7] = 0;
+  std::ostringstream foreignOut;
+  const auto rejected = engine.runBytecode(foreign, foreignOut);
+  REQUIRE(rejected.status == ngl::core::RunStatus::Error);
+  REQUIRE(foreignOut.str().empty());
+  REQUIRE(rejected.diagnostics.empty());
+  REQUIRE(rejected.message.find("99") != std::string::npos);
+  REQUIRE(rejected.message.find(std::to_string(ngl::core::kBytecodeVersion)) != std::string::npos);
+  std::ostringstream rejectedListing;
+  const auto rejectedListingResult = engine.disassembleBytecode(foreign, rejectedListing);
+  REQUIRE(rejectedListingResult.status == ngl::core::RunStatus::Error);
+  REQUIRE(rejectedListing.str().empty());
+
+  const auto broken = engine.runBytecode(built.bytes.substr(0, 8), foreignOut);
+  REQUIRE(broken.status == ngl::core::RunStatus::Error);
+  REQUIRE(broken.message.find("пошкоджено") != std::string::npos);
+
+  const auto notBytecode = engine.runBytecode("нехай x це 1.\n", foreignOut);
+  REQUIRE(notBytecode.message.find("не є байткодом") != std::string::npos);
+
+  const auto root = std::filesystem::temp_directory_path() / "nightingale-bytecode";
+  std::filesystem::remove_all(root);
+  std::filesystem::create_directories(root);
+  const auto included = root / "збій.слв";
+  {
+    std::ofstream output(included, std::ios::binary);
+    output << "написати 1 / 0.\n";
+  }
+  const std::string mainSource = "включити «збій.слв».\n";
+  const std::string entry = (root / "головна.слв").string();
+  std::ostringstream sourceRun;
+  const auto sourceResult = engine.run(mainSource, sourceRun, nullptr, nullptr, entry);
+  const auto image = engine.buildBytecode(mainSource, entry);
+  REQUIRE(image.status == ngl::core::RunStatus::Ok);
+  std::ostringstream imageListing;
+  std::ostringstream sourceListing;
+  REQUIRE(engine.disassemble(mainSource, sourceListing, entry).status == ngl::core::RunStatus::Ok);
+  REQUIRE(engine.disassembleBytecode(image.bytes, imageListing).status == ngl::core::RunStatus::Ok);
+  REQUIRE(imageListing.str() == sourceListing.str());
+  std::ostringstream imageRun;
+  const auto imageResult = engine.runBytecode(image.bytes, imageRun);
+  REQUIRE(sourceResult.status == ngl::core::RunStatus::Error);
+  REQUIRE(imageResult.status == ngl::core::RunStatus::Error);
+  REQUIRE(imageRun.str().empty());
+  REQUIRE(imageResult.diagnostics.front().line == sourceResult.diagnostics.front().line);
+  REQUIRE(imageResult.diagnostics.front().path == sourceResult.diagnostics.front().path);
+  REQUIRE(imageResult.diagnostics.front().path.find("збій.слв") != std::string::npos);
+  std::filesystem::remove_all(root);
+}

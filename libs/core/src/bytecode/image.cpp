@@ -1,0 +1,354 @@
+#include "core/engine.hpp"
+#include "internal/pipeline.hpp"
+
+#include <cstdint>
+#include <cstring>
+#include <string>
+#include <string_view>
+
+namespace ngl::core {
+namespace {
+
+constexpr std::uint32_t kMaxCount = 1'000'000;
+constexpr std::uint32_t kMaxString = 16 * 1024 * 1024;
+
+class Writer {
+public:
+  void u8(std::uint8_t value) { bytes_.push_back(static_cast<char>(value)); }
+
+  void u32(std::uint32_t value) {
+    for (int shift = 0; shift < 32; shift += 8) {
+      bytes_.push_back(static_cast<char>((value >> shift) & 0xFF));
+    }
+  }
+
+  void i32(int value) { u32(static_cast<std::uint32_t>(value)); }
+
+  void f64(double value) {
+    static_assert(sizeof(double) == 8);
+    std::uint64_t bits = 0;
+    std::memcpy(&bits, &value, sizeof(bits));
+    for (int shift = 0; shift < 64; shift += 8) {
+      bytes_.push_back(static_cast<char>((bits >> shift) & 0xFF));
+    }
+  }
+
+  void text(std::string_view value) {
+    u32(static_cast<std::uint32_t>(value.size()));
+    bytes_.append(value);
+  }
+
+  void field(const FieldName &name) {
+    text(name.spelling);
+    u32(name.exact);
+    u32(name.key);
+    u32(static_cast<std::uint32_t>(name.stems.size()));
+    for (const std::uint32_t stem : name.stems) {
+      u32(stem);
+    }
+  }
+
+  void instruction(const Instruction &instruction) {
+    u8(static_cast<std::uint8_t>(instruction.op));
+    u32(instruction.a);
+    u32(instruction.b);
+    i32(instruction.line);
+    i32(instruction.column);
+    i32(instruction.span.startLine);
+    i32(instruction.span.startColumn);
+    i32(instruction.span.endLine);
+    i32(instruction.span.endColumn);
+    u32(instruction.file);
+  }
+
+  void constant(const Constant &constant) {
+    u8(static_cast<std::uint8_t>(constant.kind));
+    u8(constant.flag ? 1 : 0);
+    f64(constant.number);
+    text(constant.text);
+  }
+
+  void chunk(const Chunk &chunk) {
+    u32(static_cast<std::uint32_t>(chunk.code.size()));
+    for (const Instruction &instruction : chunk.code) {
+      this->instruction(instruction);
+    }
+    u32(static_cast<std::uint32_t>(chunk.constants.size()));
+    for (const Constant &constant : chunk.constants) {
+      this->constant(constant);
+    }
+    u32(static_cast<std::uint32_t>(chunk.localNames.size()));
+    for (const std::string &name : chunk.localNames) {
+      text(name);
+    }
+    u32(static_cast<std::uint32_t>(chunk.recordFields.size()));
+    for (const auto &fields : chunk.recordFields) {
+      u32(static_cast<std::uint32_t>(fields.size()));
+      for (const FieldName &field : fields) {
+        this->field(field);
+      }
+    }
+    u32(static_cast<std::uint32_t>(chunk.fieldReferences.size()));
+    for (const FieldName &field : chunk.fieldReferences) {
+      this->field(field);
+    }
+  }
+
+  [[nodiscard]] std::string take() { return std::move(bytes_); }
+
+private:
+  std::string bytes_;
+};
+
+class Reader {
+public:
+  explicit Reader(std::string_view bytes) : bytes_(bytes) {}
+
+  [[nodiscard]] bool ok() const { return !failed_; }
+  [[nodiscard]] const std::string &message() const { return message_; }
+
+  std::uint8_t u8() {
+    if (failed_ || cursor_ >= bytes_.size()) {
+      fail("Файл байткоду пошкоджено.");
+      return 0;
+    }
+    return static_cast<std::uint8_t>(bytes_[cursor_++]);
+  }
+
+  std::uint32_t u32() {
+    std::uint32_t value = 0;
+    for (int shift = 0; shift < 32; shift += 8) {
+      value |= static_cast<std::uint32_t>(u8()) << shift;
+    }
+    return value;
+  }
+
+  int i32() { return static_cast<int>(u32()); }
+
+  double f64() {
+    std::uint64_t bits = 0;
+    for (int shift = 0; shift < 64; shift += 8) {
+      bits |= static_cast<std::uint64_t>(u8()) << shift;
+    }
+    double value = 0;
+    std::memcpy(&value, &bits, sizeof(value));
+    return value;
+  }
+
+  std::string text() {
+    const std::uint32_t size = u32();
+    if (failed_) {
+      return {};
+    }
+    if (size > kMaxString || cursor_ + size > bytes_.size()) {
+      fail("Файл байткоду пошкоджено.");
+      return {};
+    }
+    std::string value(bytes_.substr(cursor_, size));
+    cursor_ += size;
+    return value;
+  }
+
+  std::uint32_t count() {
+    const std::uint32_t value = u32();
+    if (!failed_ && value > kMaxCount) {
+      fail("Файл байткоду пошкоджено.");
+    }
+    return failed_ ? 0 : value;
+  }
+
+  FieldName field() {
+    FieldName name;
+    name.spelling = text();
+    name.exact = u32();
+    name.key = u32();
+    const std::uint32_t stems = count();
+    name.stems.reserve(stems);
+    for (std::uint32_t index = 0; index < stems; ++index) {
+      name.stems.push_back(u32());
+    }
+    return name;
+  }
+
+  Instruction instruction() {
+    Instruction value;
+    const std::uint8_t op = u8();
+    if (!failed_ && op > static_cast<std::uint8_t>(Op::Halt)) {
+      fail("Файл байткоду пошкоджено.");
+    }
+    value.op = static_cast<Op>(op);
+    value.a = u32();
+    value.b = u32();
+    value.line = i32();
+    value.column = i32();
+    value.span.startLine = i32();
+    value.span.startColumn = i32();
+    value.span.endLine = i32();
+    value.span.endColumn = i32();
+    value.file = u32();
+    return value;
+  }
+
+  Constant constant() {
+    Constant value;
+    const std::uint8_t kind = u8();
+    const std::uint8_t flag = u8();
+    if (!failed_ && (kind > static_cast<std::uint8_t>(ConstKind::String) || flag > 1)) {
+      fail("Файл байткоду пошкоджено.");
+    }
+    value.kind = static_cast<ConstKind>(kind);
+    value.flag = flag == 1;
+    value.number = f64();
+    value.text = text();
+    return value;
+  }
+
+  Chunk chunk() {
+    Chunk value;
+    const std::uint32_t instructions = count();
+    value.code.reserve(instructions);
+    for (std::uint32_t index = 0; index < instructions; ++index) {
+      value.code.push_back(instruction());
+    }
+    const std::uint32_t constants = count();
+    value.constants.reserve(constants);
+    for (std::uint32_t index = 0; index < constants; ++index) {
+      value.constants.push_back(constant());
+    }
+    const std::uint32_t locals = count();
+    value.localNames.reserve(locals);
+    for (std::uint32_t index = 0; index < locals; ++index) {
+      value.localNames.push_back(text());
+    }
+    const std::uint32_t groups = count();
+    value.recordFields.reserve(groups);
+    for (std::uint32_t group = 0; group < groups; ++group) {
+      const std::uint32_t fields = count();
+      std::vector<FieldName> names;
+      names.reserve(fields);
+      for (std::uint32_t index = 0; index < fields; ++index) {
+        names.push_back(field());
+      }
+      value.recordFields.push_back(std::move(names));
+    }
+    const std::uint32_t references = count();
+    value.fieldReferences.reserve(references);
+    for (std::uint32_t index = 0; index < references; ++index) {
+      value.fieldReferences.push_back(field());
+    }
+    return value;
+  }
+
+  [[nodiscard]] bool finished() const { return !failed_ && cursor_ == bytes_.size(); }
+
+private:
+  void fail(std::string text) {
+    if (!failed_) {
+      failed_ = true;
+      message_ = std::move(text);
+    }
+  }
+
+  std::string_view bytes_;
+  std::size_t cursor_ = 0;
+  bool failed_ = false;
+  std::string message_;
+};
+
+} // namespace
+
+std::string encodeBytecode(const CompiledProgram &program) {
+  Writer writer;
+  for (const char byte : kBytecodeMagic) {
+    writer.u8(static_cast<std::uint8_t>(byte));
+  }
+  writer.u32(kBytecodeVersion);
+  writer.chunk(program.main);
+  writer.u32(static_cast<std::uint32_t>(program.functions.size()));
+  for (const CompiledFunction &function : program.functions) {
+    writer.text(function.name);
+    writer.text(function.key);
+    writer.text(function.origin);
+    writer.i32(function.arity);
+    writer.u32(function.localCount);
+    writer.chunk(function.chunk);
+  }
+  writer.u32(static_cast<std::uint32_t>(program.globalNames.size()));
+  for (const std::string &name : program.globalNames) {
+    writer.text(name);
+  }
+  writer.u32(static_cast<std::uint32_t>(program.fieldSymbols.size()));
+  for (const std::string &symbol : program.fieldSymbols) {
+    writer.text(symbol);
+  }
+  writer.u32(static_cast<std::uint32_t>(program.files.size()));
+  for (const std::string &file : program.files) {
+    writer.text(file);
+  }
+  return writer.take();
+}
+
+BytecodeImage decodeBytecode(std::string_view bytes) {
+  BytecodeImage image;
+  Reader reader(bytes);
+  std::string magic;
+  magic.push_back(static_cast<char>(reader.u8()));
+  magic.push_back(static_cast<char>(reader.u8()));
+  magic.push_back(static_cast<char>(reader.u8()));
+  magic.push_back(static_cast<char>(reader.u8()));
+  if (!reader.ok()) {
+    image.message = "Файл байткоду пошкоджено.";
+    return image;
+  }
+  if (magic != kBytecodeMagic) {
+    image.message = "Файл не є байткодом Солов'я.";
+    return image;
+  }
+  const std::uint32_t version = reader.u32();
+  if (!reader.ok()) {
+    image.message = reader.message();
+    return image;
+  }
+  if (version != kBytecodeVersion) {
+    image.message = "Цей файл зібрано версією байткоду " + std::to_string(version) +
+                    ", а програма читає версію " + std::to_string(kBytecodeVersion) + ".";
+    return image;
+  }
+  image.program.main = reader.chunk();
+  const std::uint32_t functions = reader.count();
+  image.program.functions.reserve(functions);
+  for (std::uint32_t index = 0; index < functions; ++index) {
+    CompiledFunction function;
+    function.name = reader.text();
+    function.key = reader.text();
+    function.origin = reader.text();
+    function.arity = reader.i32();
+    function.localCount = reader.u32();
+    function.chunk = reader.chunk();
+    image.program.functions.push_back(std::move(function));
+  }
+  const std::uint32_t globals = reader.count();
+  image.program.globalNames.reserve(globals);
+  for (std::uint32_t index = 0; index < globals; ++index) {
+    image.program.globalNames.push_back(reader.text());
+  }
+  const std::uint32_t symbols = reader.count();
+  image.program.fieldSymbols.reserve(symbols);
+  for (std::uint32_t index = 0; index < symbols; ++index) {
+    image.program.fieldSymbols.push_back(reader.text());
+  }
+  const std::uint32_t files = reader.count();
+  image.program.files.reserve(files);
+  for (std::uint32_t index = 0; index < files; ++index) {
+    image.program.files.push_back(reader.text());
+  }
+  if (!reader.ok() || !reader.finished()) {
+    image.message = reader.ok() ? "Файл байткоду пошкоджено." : reader.message();
+    image.program = {};
+    return image;
+  }
+  image.ok = true;
+  return image;
+}
+
+} // namespace ngl::core

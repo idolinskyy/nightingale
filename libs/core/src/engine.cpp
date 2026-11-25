@@ -224,4 +224,45 @@ RunResult Engine::disassemble(std::string_view source, std::ostream &output,
   return result;
 }
 
+BytecodeResult Engine::buildBytecode(std::string_view source, std::string_view entryPath) const {
+  const CompileResult compiled =
+    compileSource(source, nullptr, nullptr, nullptr, false, false, entryPath);
+  BytecodeResult result;
+  result.diagnostics = compiled.diagnostics;
+  if (!compiled.ok) {
+    result.status = RunStatus::Error;
+    return result;
+  }
+  result.bytes = encodeBytecode(compiled.program);
+  result.status = RunStatus::Ok;
+  return result;
+}
+
+RunResult Engine::runBytecode(std::string_view bytes, std::ostream &output,
+                              const std::atomic<bool> *stop, std::istream *input) const {
+  const BytecodeImage image = decodeBytecode(bytes);
+  if (!image.ok) {
+    RunResult result;
+    result.status = RunStatus::Error;
+    result.message = image.message;
+    return result;
+  }
+  std::vector<Value> globals(image.program.globalNames.size());
+  return fromExec(execute(image.program, globals, output, input, stop));
+}
+
+RunResult Engine::disassembleBytecode(std::string_view bytes, std::ostream &output) const {
+  const BytecodeImage image = decodeBytecode(bytes);
+  if (!image.ok) {
+    RunResult result;
+    result.status = RunStatus::Error;
+    result.message = image.message;
+    return result;
+  }
+  output << ::ngl::core::disassemble(image.program);
+  RunResult result;
+  result.status = RunStatus::Ok;
+  return result;
+}
+
 } // namespace ngl::core

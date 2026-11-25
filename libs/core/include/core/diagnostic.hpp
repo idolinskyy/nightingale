@@ -42,6 +42,7 @@ struct RunResult {
   RunStatus status = RunStatus::Ok;
   std::vector<Diagnostic> diagnostics;
   std::vector<Symbol> symbols;
+  std::string message;
 };
 
 struct DebugVariable {
