@@ -260,8 +260,31 @@ private:
     return statement;
   }
 
+  StmtPtr parseListSet(const Token &start) {
+    advance();
+    auto statement = std::make_unique<Stmt>();
+    statement->kind = StmtKind::ListSet;
+    statement->line = start.line;
+    statement->column = start.column;
+    statement->expr = parseExpression();
+    if (!check(TokenKind::Identifier) ||
+        (lowerUtf8(peek().text) != "у" && lowerUtf8(peek().text) != "в")) {
+      errorAt(peek(), "Очікувалося «у» перед списком.");
+    } else {
+      advance();
+    }
+    statement->expr2 = parseExpression();
+    expect(TokenKind::Is);
+    statement->args.push_back(parseExpression());
+    expect(TokenKind::Period);
+    return statement;
+  }
+
   StmtPtr parseLet() {
     const Token start = advance();
+    if (check(TokenKind::Element) && next().kind != TokenKind::Is) {
+      return parseListSet(start);
+    }
     if (!isName()) {
       errorAt(peek(), "Очікувалося ім'я.");
       return nullptr;
@@ -644,7 +667,8 @@ private:
         call->kids.push_back(parsePrecedence(static_cast<Prec>(precValue(Prec::Product) + 1)));
         return call;
       }
-      if ((nounKey(name.text) == lengthKey() || folded == "модуль" || folded == "округлити") &&
+      if ((nounKey(name.text) == lengthKey() || folded == "модуль" || folded == "округлити" ||
+           folded == "корінь") &&
           startsExpression()) {
         auto call = makeExpr(ExprKind::Call, name);
         call->text = name.text;
@@ -817,6 +841,14 @@ void dumpStmt(const Stmt &statement, std::string &out, int indent) {
     out += statement.kind == StmtKind::ListAppend ? "додати до списку\n" : "прибрати зі списку\n";
     dumpExpr(statement.expr.get(), out, indent + 2);
     dumpExpr(statement.expr2.get(), out, indent + 2);
+    break;
+  case StmtKind::ListSet:
+    out += "нехай елемент\n";
+    dumpExpr(statement.expr.get(), out, indent + 2);
+    dumpExpr(statement.expr2.get(), out, indent + 2);
+    for (const auto &arg : statement.args) {
+      dumpExpr(arg.get(), out, indent + 2);
+    }
     break;
   case StmtKind::If:
     out += "якщо\n";

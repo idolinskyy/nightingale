@@ -47,6 +47,7 @@ enum class Op : std::uint8_t {
   Rem,
   Neg,
   Halt,
+  ListSet,
 };
 
 enum class NativeId : std::uint32_t {
@@ -60,7 +61,8 @@ enum class NativeId : std::uint32_t {
   Abs,
   ReadFile,
   AppendFile,
-  Now
+  Now,
+  Sqrt
 };
 
 struct Instruction {

@@ -63,6 +63,7 @@ enum class StmtKind {
   Continue,
   ListAppend,
   ListRemove,
+  ListSet,
   If,
   While,
   For,

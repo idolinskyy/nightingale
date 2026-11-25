@@ -505,6 +505,9 @@ private:
     case Op::ListRemove:
       changeList(instruction);
       break;
+    case Op::ListSet:
+      listSet(instruction);
+      break;
     case Op::Call:
       call(instruction);
       break;
@@ -754,6 +757,27 @@ private:
     push((*list.list)[static_cast<std::size_t>(index.number - 1)]);
   }
 
+  void listSet(const Instruction &instruction) {
+    const Value list = pop(instruction);
+    const Value index = pop(instruction);
+    Value value = pop(instruction);
+    if (list.kind != ValueKind::List || !list.list) {
+      fail(instruction, "Очікувався список.");
+      return;
+    }
+    if (index.kind != ValueKind::Number || !std::isfinite(index.number) || index.number < 1 ||
+        index.number != std::trunc(index.number) ||
+        index.number > static_cast<double>(list.list->size())) {
+      fail(instruction, "Індекс списку має бути цілим числом у межах списку.");
+      return;
+    }
+    if (containsList(value, list.list)) {
+      fail(instruction, "Список не може містити сам себе.");
+      return;
+    }
+    (*list.list)[static_cast<std::size_t>(index.number - 1)] = std::move(value);
+  }
+
   void textCharacter(const Instruction &instruction) {
     const Value text = pop(instruction);
     const Value index = pop(instruction);
@@ -956,7 +980,8 @@ private:
     }
     if (instruction.a == static_cast<std::uint32_t>(NativeId::Round) ||
         instruction.a == static_cast<std::uint32_t>(NativeId::Abs) ||
-        instruction.a == static_cast<std::uint32_t>(NativeId::Remainder)) {
+        instruction.a == static_cast<std::uint32_t>(NativeId::Remainder) ||
+        instruction.a == static_cast<std::uint32_t>(NativeId::Sqrt)) {
       const bool remainder = instruction.a == static_cast<std::uint32_t>(NativeId::Remainder);
       if (args.size() != (remainder ? 2U : 1U)) {
         fail(instruction, "Хибна кількість аргументів математичної дії.");
@@ -974,10 +999,18 @@ private:
       }
       Value result;
       result.kind = ValueKind::Number;
-      result.number = remainder ? std::fmod(first, second)
-                      : instruction.a == static_cast<std::uint32_t>(NativeId::Abs)
-                        ? std::abs(first)
-                        : std::round(first);
+      if (instruction.a == static_cast<std::uint32_t>(NativeId::Sqrt)) {
+        if (first < 0) {
+          fail(instruction, "Корінь визначений лише для невід'ємного числа.");
+          return;
+        }
+        result.number = std::sqrt(first);
+      } else {
+        result.number = remainder ? std::fmod(first, second)
+                        : instruction.a == static_cast<std::uint32_t>(NativeId::Abs)
+                          ? std::abs(first)
+                          : std::round(first);
+      }
       push(std::move(result));
       return;
     }

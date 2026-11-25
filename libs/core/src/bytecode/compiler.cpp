@@ -675,6 +675,9 @@ private:
     if (matchesExact("зараз") || key == nounKey("зараз")) {
       return Binding{BindingKind::Native, static_cast<std::uint32_t>(NativeId::Now), 0, "зараз"};
     }
+    if (matchesExact("корінь") || key == nounKey("корінь")) {
+      return Binding{BindingKind::Native, static_cast<std::uint32_t>(NativeId::Sqrt), 1, "корінь"};
+    }
     const Binding declared = lookupDictionary(name);
     if (declared.kind != BindingKind::Missing) {
       return declared;
@@ -694,6 +697,7 @@ private:
       {"число", NativeId::Number, 1},        {"округлити", NativeId::Round, 1},
       {"остача", NativeId::Remainder, 2},    {"модуль", NativeId::Abs, 1},
       {"записати", NativeId::AppendFile, 2}, {"зараз", NativeId::Now, 0},
+      {"корінь", NativeId::Sqrt, 1},
     };
     const auto stems = names_.stems(name);
     if (stems.empty()) {
@@ -958,6 +962,12 @@ private:
       compileExpr(statement.expr2.get());
       emit(statement.kind == StmtKind::ListAppend ? Op::ListAppend : Op::ListRemove, 0, 0,
            statement.line, statement.column);
+      break;
+    case StmtKind::ListSet:
+      compileExpr(statement.args.empty() ? nullptr : statement.args.front().get());
+      compileExpr(statement.expr.get());
+      compileExpr(statement.expr2.get());
+      emit(Op::ListSet, 0, 0, statement.line, statement.column);
       break;
     case StmtKind::If:
       compileIf(statement);

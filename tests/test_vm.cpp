@@ -963,6 +963,7 @@ TEST_CASE("Default example runs with and without input", "[vm]") {
     "Порівняння: так, так, так.\n"
     "Число: 42.5; текст: 24.\n"
     "Модуль: 3.5.\nОкруглення: 3.\nОстача: 1.\n"
+    "Корінь: 3.\nДріб: 3.5.\nНова перша ціна: 11.\n"
     "Примітка: порожнє; кошик: [].\n"
     "До зустрічі!\nШлях: C:\\ярмарок; напис: \"Соловей\".\n";
   std::string output;
@@ -1715,4 +1716,26 @@ TEST_CASE("Bytecode file round-trips and rejects a foreign version", "[vm]") {
   std::ostringstream plainRun;
   REQUIRE(engine.runBytecode(plain, plainRun).status == ngl::core::RunStatus::Ok);
   REQUIRE(plainRun.str() == compressedRun.str());
+}
+
+TEST_CASE("List element assignment and square root") {
+  ngl::core::Engine engine;
+  std::ostringstream stream;
+  const char *source = R"(нехай елемент це 4.
+нехай числа це список з 1 та 2.
+нехай елемент 2 у числах це елемент.
+написати елемент 2 у числах.
+написати корінь з 9.
+нехай матриця це список з (список з 1 та 2) та (список з 3 та 4).
+нехай елемент 1 у (елемент 2 у матриці) це 9.
+написати елемент 1 у (елемент 2 у матриці).
+)";
+  REQUIRE(engine.run(source, stream).status == ngl::core::RunStatus::Ok);
+  REQUIRE(stream.str() == "4\n3\n9\n");
+
+  std::ostringstream negative;
+  const auto root = engine.run("написати корінь з -4.", negative);
+  REQUIRE(root.status == ngl::core::RunStatus::Error);
+  REQUIRE_FALSE(root.diagnostics.empty());
+  REQUIRE(root.diagnostics.front().message.find("Корінь") != std::string::npos);
 }

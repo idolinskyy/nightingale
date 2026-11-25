@@ -64,10 +64,10 @@ text for the source and for the bytecode file. `nightingale програма.с�
 bytecode and does not compile the source again; error messages still keep the
 stored line. A different bytecode version is rejected and not executed. The editor
 opens each file in its own tab. “Виконання → Зібрати” writes `.слвб` beside a saved
-source and opens that file in a new tab, with the listing on the left and the
-hex encoding of each row on the right. A library example has no user folder, so its
+source and opens that file in a new tab with the disassembly. A long constant in that
+listing is shortened; the full line is in the hover tip. A library example has no user folder, so its
 bytecode stays in the tab. Run on a `.слв` tab still executes the text in that tab.
-`--розібрати` prints the in-memory program too. Each instruction keeps a source span. The machine
+Each instruction keeps a source span. The machine
 checks a stop flag between instructions, which is how the editor halts a run.
 
 Values are dynamic: number, text, bool (`так` / `ні`), list, record, and empty.
@@ -169,6 +169,7 @@ period. A block ends with `кінець`.
 - call: `площа з 4 та 5`; `довжина тексту`; `прочитати`
 - list: `список з 1, 2 та 3`
 - list element: `елемент 1 у числах` (indices start at one)
+- element write: `нехай елемент 2 у числах це 9.`; `нехай елемент це 4.` remains a name declaration
 - record: `запис з x 1 та y 2`; field: `поле x у координатах`
 - text character: `літера 1 у імені` (indices start at one)
 - `додати 4 до списку числа.` appends; `прибрати 2 з списку числа.` removes by index
@@ -233,7 +234,7 @@ byte. Indices start at one; zero, fractional, empty, out-of-range indices and
 non-text values produce runtime errors. A grapheme consisting of several code
 points, such as a letter followed by a combining mark, occupies several positions.
 
-Not in this version: modules, custom types, a free case system, and a language server.
+`включити` joins files into one program. Not in this version: custom types, a free case system, and a language server.
 
 ## Command
 
@@ -264,10 +265,12 @@ is no sandbox.
 
 `зараз` returns local system date and time as `YYYY-MM-DD HH:MM:SS` in the
 system time zone. Math actions include `округлити з 2.5`,
-`модуль з (число «-3.5»)`, and `остача з 7 та 3`. Rounding halves goes away
-from zero; the remainder has the dividend's sign. A zero divisor or an
-incorrect argument type is an error. Unary `округлити` and `модуль` also work
-without `з`. Name forms not matched by the previous rules may be recognized
+`модуль з (число «-3.5»)`, `корінь з 9`, and `остача з 7 та 3`. Rounding halves goes away
+from zero; the remainder has the dividend's sign. A zero divisor, a negative
+square-root argument, or an incorrect argument type is an error. Unary
+`округлити`, `модуль`, and `корінь` also work without `з`.
+`нехай елемент 2 у числах це 9.` writes a list element. `нехай елемент це 4.`
+remains a name declaration. Name forms not matched by the previous rules may be recognized
 using the Hunspell dictionary.
 
 For compatibility, the new library action names are not reserved: an existing
@@ -289,12 +292,12 @@ example, after `нехай число це 7.`, standalone `число` yields `
 
 `nightingale-gui` is a Qt Widgets window: highlighting, open and save of
 `.слв` files, run on a background thread, stop, an output pane, and an error
-list that moves the cursor to the reported line. “Файл → Відкрити теку” shows the `.слв` files in that folder; opening one file lists the others beside the editor. Run starts from the current file, and an error in another file opens it and places the cursor. The editor checks changed text
+list that moves the cursor to the reported line. “Файл → Відкрити теку” shows the `.слв` and `.слвб` files in that folder; opening one file lists the others beside the editor. Run starts from the current file, and an error in another file opens it and places the cursor. The editor checks changed text
 without executing it and updates the error list. The window starts with the
 language features example. “Файл → Приклади” opens the rest of the library in
-`examples`: arithmetic with signs, logic, loops, actions, a shape library,
+`examples`: arithmetic with signs, a quadratic equation, Gaussian elimination, logic, loops, actions, a shape library,
 a program that includes that library, lists, records, text, and input. A file or example just opened is not marked modified until the text
-actually differs from what was loaded. The open dialog lists `*.слв` files. Under the output pane there is an input field. Its
+actually differs from what was loaded. The open dialog and the folder list show `*.слв` and `*.слвб` files. Each open file has its own tab. Under the output pane there is an input field. Its
 lines are the stream for `прочитати`; an empty field and the end of that stream
 yield empty text. A direct `нехай число це прочитати` still becomes a number,
 and `нехай прапор це прочитати` a boolean, because the compiler records that
@@ -302,7 +305,7 @@ mode. A larger expression keeps the line as text. The
 editor calls the same `Engine` as the command. Debug mode is available through
 “Налагодити” or `nightingale --налагоджувати file.slv --точка 12`. While paused,
 continue, step to the next sentence, step into an action, globals, locals, and the
-call stack are available.
+call stack are available. The command and the editor do not debug a `.слвб` file.
 The side rail shows line numbers, and diagnostic spans receive wavy underlines.
 Selecting an error moves the cursor to its source position. While debugging is
 paused, the current source line is highlighted and the cursor moves to it.
@@ -332,8 +335,9 @@ formatted token sequence is unchanged. Formatting is one undoable edit and
 its result is discarded if the text changed while formatting was running.
 
 “Файл → Останні файли” keeps up to ten opened or saved paths across launches;
-the list can be cleared. Run executes the current editor text even if it is
-unsaved. If text changes during execution, the editor warns that the result
+the list can be cleared. On a `.слв` tab, run executes the text in the window even if it is
+unsaved. On a `.слвб` tab, run executes the stored bytes. The editor does not format that listing,
+save it as source, or assemble it again. If text changes during execution, the editor warns that the result
 belongs to the earlier version and checks the new text again. Stop still
 uses the instruction-level stop flag.
 

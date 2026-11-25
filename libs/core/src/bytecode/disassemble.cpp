@@ -73,6 +73,8 @@ namespace {
     return "NEG";
   case Op::Halt:
     return "HALT";
+  case Op::ListSet:
+    return "LIST_SET";
   }
   return "OP";
 }
@@ -154,6 +156,7 @@ namespace {
       : instruction.a == static_cast<std::uint32_t>(NativeId::ReadFile)   ? "прочитати файл"
       : instruction.a == static_cast<std::uint32_t>(NativeId::AppendFile) ? "записати"
       : instruction.a == static_cast<std::uint32_t>(NativeId::Now)        ? "зараз"
+      : instruction.a == static_cast<std::uint32_t>(NativeId::Sqrt)       ? "корінь"
                                                                           : "дія";
     return std::format("{}  {}  argc {}", instruction.a, name, instruction.b);
   }

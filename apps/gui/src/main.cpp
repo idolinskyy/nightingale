@@ -28,7 +28,6 @@
 #include <QMessageBox>
 #include <QPalette>
 #include <QPlainTextEdit>
-#include <QScrollBar>
 #include <QSplitter>
 #include <QStatusBar>
 #include <QStyle>
@@ -116,20 +115,11 @@ QString shortenListingLine(QString line) {
   return line;
 }
 
-QString commandHex(const QString &full) {
-  constexpr qsizetype commandChars = 26;
-  if (full.size() <= commandChars) {
-    return full;
-  }
-  return full.left(commandChars) + QStringLiteral(" …");
-}
-
 class EditorPage : public QWidget {
 public:
   explicit EditorPage(QWidget *parent = nullptr) : QWidget(parent) {}
 
   CodeEditor *editor = nullptr;
-  QPlainTextEdit *hex = nullptr;
   LineHighlighter *highlighter = nullptr;
   SourceChecker *checker = nullptr;
   QString path;
@@ -139,7 +129,6 @@ public:
   QString cleanText;
   bool dirty = false;
   bool bytecode = false;
-  bool scrollLock = false;
   std::string bytes;
   std::vector<ngl::core::Diagnostic> diagnostics;
 };
@@ -591,7 +580,6 @@ private:
         continue;
       }
       tab->editor->setFont(font);
-      tab->hex->setFont(font);
       tab->highlighter->applySyntaxSettings(syntax);
     }
     applyWindowTheme(theme);
@@ -813,24 +801,13 @@ private:
   EditorPage *addPage() {
     auto *tab = new EditorPage(editors_);
     tab->originKey = QString::number(reinterpret_cast<qulonglong>(tab));
-    auto *split = new QSplitter(Qt::Horizontal, tab);
-    tab->editor = new CodeEditor(split);
-    tab->hex = new QPlainTextEdit(split);
-    tab->hex->setReadOnly(true);
-    tab->hex->setLineWrapMode(QPlainTextEdit::NoWrap);
-    tab->hex->setPlaceholderText(QStringLiteral("Шістнадцятковий код"));
-    tab->hex->hide();
-    split->addWidget(tab->editor);
-    split->addWidget(tab->hex);
-    split->setStretchFactor(0, 3);
-    split->setStretchFactor(1, 2);
+    tab->editor = new CodeEditor(tab);
     auto *layout = new QVBoxLayout(tab);
     layout->setContentsMargins(0, 0, 0, 0);
-    layout->addWidget(split);
+    layout->addWidget(tab->editor);
     QSettings settings(QStringLiteral("Nightingale"), QStringLiteral("Nightingale"));
     const QFont font = loadEditorFont(settings);
     tab->editor->setFont(font);
-    tab->hex->setFont(font);
     tab->highlighter =
       new LineHighlighter(tab->editor->document(), tab->editor->palette().color(QPalette::Base));
     tab->highlighter->setParent(tab);
@@ -873,29 +850,6 @@ private:
         updateCursor();
       }
     });
-    const auto syncScroll = [tab](QPlainTextEdit *from, QPlainTextEdit *to) {
-      connect(from->verticalScrollBar(), &QScrollBar::valueChanged, tab, [tab, from, to](int) {
-        if (tab->scrollLock) {
-          return;
-        }
-        tab->scrollLock = true;
-        const int y = from->verticalScrollBar()->value();
-        QTextBlock source = from->document()->firstBlock();
-        while (source.isValid() &&
-               from->document()->documentLayout()->blockBoundingRect(source).bottom() <= y) {
-          source = source.next();
-        }
-        const QTextBlock block = to->document()->findBlockByNumber(source.blockNumber());
-        if (block.isValid()) {
-          const int top = static_cast<int>(
-            to->document()->documentLayout()->blockBoundingRect(block).top());
-          to->verticalScrollBar()->setValue(top);
-        }
-        tab->scrollLock = false;
-      });
-    };
-    syncScroll(tab->editor, tab->hex);
-    syncScroll(tab->hex, tab->editor);
     editors_->addTab(tab, QStringLiteral("Новий"));
     editors_->setCurrentWidget(tab);
     page_ = tab;
@@ -926,39 +880,27 @@ private:
     activatePage(editors_->currentIndex());
   }
 
-  void presentBytecode(EditorPage *tab, const std::string &bytes) {
+  bool presentBytecode(EditorPage *tab, const std::string &bytes) {
     ngl::core::Engine engine;
     const auto listing = engine.listBytecode(bytes);
     QStringList hover;
     QString text;
-    QString hex;
-    if (listing.status != ngl::core::RunStatus::Ok) {
+    const bool ok = listing.status == ngl::core::RunStatus::Ok;
+    if (!ok) {
       text = QString::fromStdString(listing.message);
       hover << text;
-      tab->hex->hide();
     } else {
       QStringList lines;
-      QStringList hexLines;
       for (const auto &row : listing.rows) {
-        QString full = QString::fromStdString(row.text);
-        const QString fullHex = QString::fromStdString(row.hex);
-        if (!fullHex.isEmpty()) {
-          full += QStringLiteral("\n") + fullHex;
-        }
+        const QString full = QString::fromStdString(row.text);
         hover << full;
-        lines << shortenListingLine(QString::fromStdString(row.text));
-        hexLines << commandHex(fullHex);
+        lines << shortenListingLine(full);
       }
       text = lines.join(QLatin1Char('\n'));
-      hex = hexLines.join(QLatin1Char('\n'));
-      tab->hex->setPlainText(hex);
-      tab->hex->show();
     }
     loading_ = true;
     tab->bytecode = true;
     tab->bytes = bytes;
-    tab->hex->setFont(tab->editor->font());
-    tab->hex->document()->setDocumentMargin(tab->editor->document()->documentMargin());
     tab->editor->setLineWrapMode(QPlainTextEdit::NoWrap);
     tab->editor->setReadOnly(true);
     tab->editor->setHoverLines(hover);
@@ -967,6 +909,7 @@ private:
     if (tab->checker != nullptr) {
       tab->checker->invalidate();
     }
+    return ok;
   }
 
   void presentSource(EditorPage *tab, const QString &text) {
@@ -976,8 +919,6 @@ private:
     tab->editor->setHoverLines({});
     tab->editor->setLineWrapMode(QPlainTextEdit::WidgetWidth);
     tab->editor->setReadOnly(false);
-    tab->hex->hide();
-    tab->hex->clear();
     tab->editor->setPlainText(text);
     loading_ = false;
   }
@@ -1242,8 +1183,7 @@ private:
     const std::string bytes(raw.constData(), static_cast<std::size_t>(raw.size()));
     EditorPage *tab = pageIsBlank(page_) ? page_ : addPage();
     if (ngl::core::isBytecode(bytes)) {
-      presentBytecode(tab, bytes);
-      if (tab->hex->isHidden()) {
+      if (!presentBytecode(tab, bytes)) {
         output_->setPlainText(tab->editor->toPlainText());
         shownOutput_ = tab->editor->toPlainText().toStdString();
       }
@@ -1400,8 +1340,8 @@ private:
                   exampleFile.isEmpty()
                     ? QStringLiteral("програма.слвб")
                     : QFileInfo(QString::fromStdString(
-                                    ngl::core::bytecodePathFor(exampleFile.toStdString())))
-                          .fileName();
+                                  ngl::core::bytecodePathFor(exampleFile.toStdString())))
+                        .fileName();
                 written = chooseBytecodeFile(suggested);
               }
               QString note = QStringLiteral("Файл байткоду не вибрано.");

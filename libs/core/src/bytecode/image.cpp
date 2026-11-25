@@ -178,7 +178,7 @@ public:
   Instruction instruction() {
     Instruction value;
     const std::uint8_t op = u8();
-    if (!failed_ && op > static_cast<std::uint8_t>(Op::Halt)) {
+    if (!failed_ && op > static_cast<std::uint8_t>(Op::ListSet)) {
       fail("Файл байткоду пошкоджено.");
     }
     value.op = static_cast<Op>(op);
