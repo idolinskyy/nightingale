@@ -32,6 +32,11 @@ private:
   friend class Engine;
 };
 
+struct IndentStyle {
+  bool tabs = false;
+  int spaces = 4;
+};
+
 struct FormatResult {
   RunStatus status = RunStatus::Ok;
   std::vector<Diagnostic> diagnostics;
@@ -60,7 +65,7 @@ class Engine {
 public:
   [[nodiscard]] RunResult check(std::string_view source, std::string_view entryPath = {}) const;
   [[nodiscard]] std::vector<std::string> keywords() const;
-  [[nodiscard]] FormatResult format(std::string_view source) const;
+  [[nodiscard]] FormatResult format(std::string_view source, IndentStyle indent = {}) const;
 
   [[nodiscard]] std::optional<Symbol> declaration(std::string_view source, int line, int column,
                                                   std::string_view entryPath = {}) const;

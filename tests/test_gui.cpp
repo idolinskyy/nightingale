@@ -694,7 +694,13 @@ TEST_CASE("Editor font dialog previews selection and supports save or cancel", "
   REQUIRE(buttons != nullptr);
   auto *tabs = dialog.findChild<QTabWidget *>();
   REQUIRE(tabs != nullptr);
-  REQUIRE(tabs->count() == 3);
+  REQUIRE(tabs->count() == 4);
+  auto *indentMode = dialog.findChild<QComboBox *>(QStringLiteral("indentMode"));
+  auto *indentSpaces = dialog.findChild<QSpinBox *>(QStringLiteral("indentSpaces"));
+  REQUIRE(indentMode != nullptr);
+  REQUIRE(indentSpaces != nullptr);
+  REQUIRE(indentSpaces->value() == 4);
+  REQUIRE_FALSE(dialog.selectedIndent().tabs);
   REQUIRE(dialog.selectedSyntax().keyword.isValid());
   REQUIRE(dialog.selectedTheme().window.isValid());
 
@@ -710,10 +716,12 @@ TEST_CASE("Editor font dialog previews selection and supports save or cancel", "
   darkTheme.highlight = QColor(69, 145, 210);
   darkTheme.highlightText = QColor(255, 255, 255);
   EditorSettingsDialog dark(initial, darkSyntax, darkTheme);
-  QList<QComboBox *> combos = dark.findChildren<QComboBox *>();
-  REQUIRE(combos.size() >= 2);
-  REQUIRE(combos[0]->currentIndex() == 1);
-  REQUIRE(combos[1]->currentIndex() == 1);
+  auto *syntaxPreset = dark.findChild<QComboBox *>(QStringLiteral("syntaxPreset"));
+  auto *themePreset = dark.findChild<QComboBox *>(QStringLiteral("themePreset"));
+  REQUIRE(syntaxPreset != nullptr);
+  REQUIRE(themePreset != nullptr);
+  REQUIRE(syntaxPreset->currentIndex() == 1);
+  REQUIRE(themePreset->currentIndex() == 1);
   REQUIRE(size->value() == 12);
   REQUIRE(QFontInfo(dialog.selectedFont()).fixedPitch());
   REQUIRE(family->count() > 0);
@@ -883,4 +891,40 @@ TEST_CASE("Editor runs use a separate input snapshot", "[gui]") {
   result = runEditorProgram(source, "", output, nullptr);
   REQUIRE(result.status == ngl::core::RunStatus::Ok);
   REQUIRE(output.str() == "\n\n\n");
+}
+
+TEST_CASE("Editor indents a new line and a closing word", "[gui]") {
+  qputenv("QT_QPA_PLATFORM", "offscreen");
+  int argc = 1;
+  char applicationName[] = "indent-test";
+  char *argv[] = {applicationName, nullptr};
+  QApplication application(argc, argv);
+  CodeEditor editor;
+  editor.show();
+  editor.setFocus();
+  editor.setIndent(false, 4);
+  editor.setPlainText(QStringLiteral("якщо x тоді"));
+  QTextCursor cursor = editor.textCursor();
+  cursor.movePosition(QTextCursor::End);
+  editor.setTextCursor(cursor);
+  QKeyEvent enter(QEvent::KeyPress, Qt::Key_Return, Qt::NoModifier);
+  QApplication::sendEvent(&editor, &enter);
+  REQUIRE(editor.toPlainText() == QStringLiteral("якщо x тоді\n    "));
+
+  editor.setIndent(true, 4);
+  editor.setPlainText(QStringLiteral("якщо x тоді"));
+  cursor = editor.textCursor();
+  cursor.movePosition(QTextCursor::End);
+  editor.setTextCursor(cursor);
+  QApplication::sendEvent(&editor, &enter);
+  REQUIRE(editor.toPlainText() == QStringLiteral("якщо x тоді\n\t"));
+
+  editor.setIndent(false, 4);
+  editor.setPlainText(QStringLiteral("якщо x тоді\n    кінец"));
+  cursor = editor.textCursor();
+  cursor.movePosition(QTextCursor::End);
+  editor.setTextCursor(cursor);
+  QKeyEvent letter(QEvent::KeyPress, 0, Qt::NoModifier, QStringLiteral("ь"));
+  QApplication::sendEvent(&editor, &letter);
+  REQUIRE(editor.toPlainText().toStdString() == "якщо x тоді\nкінець");
 }

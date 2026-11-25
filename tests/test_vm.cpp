@@ -276,6 +276,15 @@ TEST_CASE("Formatter preserves strings, comments and program behavior", "[vm]") 
                             "    написати «а  // б», x. // коментар  з пробілами\n"
                             "інакше\n    написати \"a  b\".\nкінець.\n");
   REQUIRE(engine.format(formatted.text).text == formatted.text);
+  ngl::core::IndentStyle tabs;
+  tabs.tabs = true;
+  const auto withTabs = engine.format("якщо x тоді\nнаписати x.\nкінець.\n", tabs);
+  REQUIRE(withTabs.status == ngl::core::RunStatus::Ok);
+  REQUIRE(withTabs.text == "якщо x тоді\n\tнаписати x.\nкінець.\n");
+  ngl::core::IndentStyle two;
+  two.spaces = 2;
+  const auto narrow = engine.format("якщо x тоді\nнаписати x.\nкінець.\n", two);
+  REQUIRE(narrow.text == "якщо x тоді\n  написати x.\nкінець.\n");
   std::string before;
   std::string after;
   REQUIRE(run(source, before).status == ngl::core::RunStatus::Ok);

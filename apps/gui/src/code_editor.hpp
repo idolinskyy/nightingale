@@ -2,11 +2,14 @@
 
 #include <core/diagnostic.hpp>
 #include <core/engine.hpp>
+#include <core/lexer.hpp>
 
 #include "line_highlighter.hpp"
 
 #include <QAbstractItemView>
 #include <QCompleter>
+#include <QEvent>
+#include <QFontMetrics>
 #include <QHash>
 #include <QKeyEvent>
 #include <QMouseEvent>
@@ -73,7 +76,22 @@ public:
         updateGutterWidth();
       }
     });
+    setTabChangesFocus(false);
     updateGutterWidth();
+    updateTabStop();
+  }
+
+  void setIndent(bool tabs, int spaces) {
+    indentTabs_ = tabs;
+    indentSpaces_ = std::clamp(spaces, 1, 16);
+    updateTabStop();
+  }
+
+  [[nodiscard]] ngl::core::IndentStyle indentStyle() const {
+    ngl::core::IndentStyle style;
+    style.tabs = indentTabs_;
+    style.spaces = indentSpaces_;
+    return style;
   }
 
   [[nodiscard]] int lineNumberAreaWidth() const {
@@ -545,6 +563,27 @@ protected:
         break;
       }
     }
+    if (isReadOnly()) {
+      QPlainTextEdit::keyPressEvent(event);
+      return;
+    }
+    const bool plainEnter =
+      (event->key() == Qt::Key_Return || event->key() == Qt::Key_Enter) &&
+      (event->modifiers() & (Qt::ControlModifier | Qt::AltModifier | Qt::MetaModifier)) ==
+        Qt::NoModifier;
+    if (plainEnter) {
+      insertNewlineWithIndent();
+      return;
+    }
+    if (event->key() == Qt::Key_Backtab ||
+        (event->key() == Qt::Key_Tab && event->modifiers() == Qt::ShiftModifier)) {
+      shiftIndent(false);
+      return;
+    }
+    if (event->key() == Qt::Key_Tab && event->modifiers() == Qt::NoModifier) {
+      shiftIndent(true);
+      return;
+    }
     const bool force = event->key() == Qt::Key_Space && event->modifiers() == Qt::ControlModifier;
     if (force) {
       if (!completionAllowed()) {
@@ -563,6 +602,9 @@ protected:
     const QString typed = event->text();
     const bool typedWord = typed.size() == 1 && isCompletionChar(typed.at(0));
     QPlainTextEdit::keyPressEvent(event);
+    if (event->key() == Qt::Key_Backspace || typedWord) {
+      adjustClosingIndent();
+    }
     if (!completionAllowed()) {
       completer_->popup()->hide();
       return;
@@ -655,6 +697,7 @@ protected:
     QPlainTextEdit::changeEvent(event);
     if (event->type() == QEvent::FontChange) {
       updateGutterWidth();
+      updateTabStop();
     }
   }
 
@@ -728,6 +771,155 @@ private:
     return true;
   }
 
+  void updateTabStop() {
+    const qreal width = QFontMetricsF(font()).horizontalAdvance(QLatin1Char(' '));
+    setTabStopDistance(std::max(1.0, width) * indentSpaces_);
+  }
+
+  [[nodiscard]] QString indentUnit() const {
+    return indentTabs_ ? QStringLiteral("\t") : QString(indentSpaces_, QLatin1Char(' '));
+  }
+
+  [[nodiscard]] QString indentText(int levels) const {
+    QString text;
+    for (int level = 0; level < levels; ++level) {
+      text += indentUnit();
+    }
+    return text;
+  }
+
+  [[nodiscard]] static int cursorColumn(const QTextCursor &cursor) {
+    return static_cast<int>(cursor.block().text().left(cursor.positionInBlock()).toUcs4().size()) +
+           1;
+  }
+
+  [[nodiscard]] int indentBefore(int line, int column) const {
+    const ngl::core::LexResult lexed = ngl::core::lex(toPlainText().toStdString());
+    int indent = 0;
+    for (const ngl::core::Token &token : lexed.tokens) {
+      if (token.kind == ngl::core::TokenKind::End || token.line > line ||
+          (token.line == line && token.endColumn > column)) {
+        break;
+      }
+      if (token.kind == ngl::core::TokenKind::EndBlock ||
+          token.kind == ngl::core::TokenKind::Else) {
+        indent = std::max(0, indent - 1);
+      }
+      if (token.kind == ngl::core::TokenKind::If || token.kind == ngl::core::TokenKind::While ||
+          token.kind == ngl::core::TokenKind::For || token.kind == ngl::core::TokenKind::Action ||
+          token.kind == ngl::core::TokenKind::Else) {
+        ++indent;
+      }
+    }
+    return indent;
+  }
+
+  void insertNewlineWithIndent() {
+    QTextCursor cursor = textCursor();
+    const int level = indentBefore(cursor.blockNumber() + 1, cursorColumn(cursor));
+    cursor.beginEditBlock();
+    if (cursor.hasSelection()) {
+      cursor.removeSelectedText();
+    }
+    cursor.insertText(QStringLiteral("\n") + indentText(level));
+    cursor.endEditBlock();
+    setTextCursor(cursor);
+  }
+
+  void shiftIndent(bool add) {
+    QTextCursor cursor = textCursor();
+    if (!cursor.hasSelection() && add) {
+      const QString text = cursor.block().text();
+      int leading = 0;
+      while (leading < text.size() &&
+             (text.at(leading) == QLatin1Char(' ') || text.at(leading) == QLatin1Char('\t'))) {
+        ++leading;
+      }
+      if (cursor.positionInBlock() > leading) {
+        cursor.insertText(indentUnit());
+        setTextCursor(cursor);
+        return;
+      }
+    }
+    int start = cursor.selectionStart();
+    int end = cursor.selectionEnd();
+    if (start > end) {
+      std::swap(start, end);
+    }
+    cursor.setPosition(start);
+    const int first = cursor.blockNumber();
+    cursor.setPosition(end);
+    int last = cursor.blockNumber();
+    if (end > start && cursor.positionInBlock() == 0) {
+      --last;
+    }
+    cursor.beginEditBlock();
+    for (int number = first; number <= last; ++number) {
+      const QTextBlock block = document()->findBlockByNumber(number);
+      if (!block.isValid()) {
+        continue;
+      }
+      const QString text = block.text();
+      int width = 0;
+      if (indentTabs_) {
+        if (!text.isEmpty() && text.at(0) == QLatin1Char('\t')) {
+          width = 1;
+        }
+      } else {
+        while (width < text.size() && width < indentSpaces_ && text.at(width) == QLatin1Char(' ')) {
+          ++width;
+        }
+      }
+      QTextCursor edit(block);
+      if (add) {
+        edit.insertText(indentUnit());
+      } else if (width > 0) {
+        edit.movePosition(QTextCursor::Right, QTextCursor::KeepAnchor, width);
+        edit.removeSelectedText();
+      }
+    }
+    cursor.endEditBlock();
+  }
+
+  void adjustClosingIndent() {
+    if (indentAdjusting_) {
+      return;
+    }
+    QTextCursor cursor = textCursor();
+    const QString text = cursor.block().text();
+    const int column = cursorColumn(cursor);
+    const ngl::core::LexResult lexed = ngl::core::lex(text.toStdString());
+    if (lexed.tokens.empty() || lexed.tokens.front().kind == ngl::core::TokenKind::End) {
+      return;
+    }
+    const ngl::core::Token &first = lexed.tokens.front();
+    if (first.kind != ngl::core::TokenKind::EndBlock && first.kind != ngl::core::TokenKind::Else) {
+      return;
+    }
+    if (column > first.endColumn) {
+      return;
+    }
+    const int level = std::max(0, indentBefore(cursor.blockNumber() + 1, 1) - 1);
+    const QString desired = indentText(level);
+    int existing = 0;
+    while (existing < text.size() &&
+           (text.at(existing) == QLatin1Char(' ') || text.at(existing) == QLatin1Char('\t'))) {
+      ++existing;
+    }
+    if (text.left(existing) == desired) {
+      return;
+    }
+    indentAdjusting_ = true;
+    const int contentColumn = std::max(0, cursor.positionInBlock() - existing);
+    QTextCursor edit(cursor.block());
+    edit.movePosition(QTextCursor::Right, QTextCursor::KeepAnchor, existing);
+    edit.insertText(desired);
+    edit.setPosition(static_cast<int>(edit.block().position()) + static_cast<int>(desired.size()) +
+                     contentColumn);
+    setTextCursor(edit);
+    indentAdjusting_ = false;
+  }
+
   void updateGutterWidth() { setViewportMargins(lineNumberAreaWidth(), 0, 0, 0); }
   LineNumberArea *lineNumbers_ = nullptr;
   QStandardItemModel *completionModel_ = nullptr;
@@ -739,6 +931,9 @@ private:
   std::vector<ngl::core::Diagnostic> diagnostics_;
   QStringList hoverLines_;
   int debugLine_ = 0;
+  bool indentTabs_ = false;
+  int indentSpaces_ = 4;
+  bool indentAdjusting_ = false;
 };
 
 inline LineNumberArea::LineNumberArea(CodeEditor *editor) : QWidget(editor), editor_(editor) {}

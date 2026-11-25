@@ -16,6 +16,8 @@
 #include <QTabWidget>
 #include <QVBoxLayout>
 
+#include <algorithm>
+
 struct SyntaxHighlightSettings {
   QColor keyword = QColor(29, 78, 216);
   QColor string = QColor(4, 120, 87);
@@ -60,6 +62,29 @@ struct WindowThemeSettings {
 inline bool saveEditorFont(QSettings &settings, const QFont &font) {
   settings.setValue(QStringLiteral("editor/fontFamily"), font.family());
   settings.setValue(QStringLiteral("editor/fontSize"), font.pointSize());
+  settings.sync();
+  return settings.status() == QSettings::NoError;
+}
+
+struct IndentSettings {
+  bool tabs = false;
+  int spaces = 4;
+};
+
+[[nodiscard]] inline IndentSettings loadIndentSettings(const QSettings &settings) {
+  IndentSettings value;
+  value.tabs = settings.value(QStringLiteral("editor/indentTabs"), false).toBool();
+  bool valid = false;
+  const int spaces = settings.value(QStringLiteral("editor/indentSpaces"), 4).toInt(&valid);
+  if (valid && spaces >= 1 && spaces <= 16) {
+    value.spaces = spaces;
+  }
+  return value;
+}
+
+inline bool saveIndentSettings(QSettings &settings, const IndentSettings &value) {
+  settings.setValue(QStringLiteral("editor/indentTabs"), value.tabs);
+  settings.setValue(QStringLiteral("editor/indentSpaces"), std::clamp(value.spaces, 1, 16));
   settings.sync();
   return settings.status() == QSettings::NoError;
 }
@@ -121,10 +146,12 @@ inline void saveWindowThemeSettings(QSettings &settings, const WindowThemeSettin
 class EditorSettingsDialog : public QDialog {
 public:
   explicit EditorSettingsDialog(const QFont &font, QWidget *parent = nullptr)
-      : EditorSettingsDialog(font, SyntaxHighlightSettings{}, WindowThemeSettings{}, parent) {}
+      : EditorSettingsDialog(font, SyntaxHighlightSettings{}, WindowThemeSettings{},
+                             IndentSettings{}, parent) {}
 
   explicit EditorSettingsDialog(const QFont &font, const SyntaxHighlightSettings &syntax,
-                                const WindowThemeSettings &theme, QWidget *parent = nullptr)
+                                const WindowThemeSettings &theme, const IndentSettings &indent = {},
+                                QWidget *parent = nullptr)
       : QDialog(parent) {
     setWindowTitle(QStringLiteral("Налаштування"));
     resize(560, 440);
@@ -154,6 +181,7 @@ public:
     auto *syntaxTab = new QWidget(tabs);
     auto *syntaxLayout = new QVBoxLayout(syntaxTab);
     syntaxPreset_ = new QComboBox(syntaxTab);
+    syntaxPreset_->setObjectName(QStringLiteral("syntaxPreset"));
     syntaxPreset_->addItems({QStringLiteral("Світлий"), QStringLiteral("Темний"),
                              QStringLiteral("Контрастний"), QStringLiteral("Власний")});
     syntaxLayout->addWidget(syntaxPreset_);
@@ -177,6 +205,7 @@ public:
     auto *themeTab = new QWidget(tabs);
     auto *themeLayout = new QVBoxLayout(themeTab);
     themePreset_ = new QComboBox(themeTab);
+    themePreset_->setObjectName(QStringLiteral("themePreset"));
     themePreset_->addItems({QStringLiteral("Світла"), QStringLiteral("Темна"),
                             QStringLiteral("Контрастна"), QStringLiteral("Власна")});
     themeLayout->addWidget(themePreset_);
@@ -189,6 +218,29 @@ public:
       addColorRow(themeLayout, QStringLiteral("Текст виділення"), theme.highlightText);
     themePreset_->setCurrentIndex(detectThemePreset(theme));
     tabs->addTab(themeTab, QStringLiteral("Тема вікна"));
+
+    auto *indentTab = new QWidget(tabs);
+    auto *indentLayout = new QVBoxLayout(indentTab);
+    auto *indentForm = new QFormLayout;
+    indentMode_ = new QComboBox(indentTab);
+    indentMode_->setObjectName(QStringLiteral("indentMode"));
+    indentMode_->addItems({QStringLiteral("Пробіли"), QStringLiteral("Табуляція")});
+    indentMode_->setCurrentIndex(indent.tabs ? 1 : 0);
+    indentSpaces_ = new QSpinBox(indentTab);
+    indentSpaces_->setObjectName(QStringLiteral("indentSpaces"));
+    indentSpaces_->setRange(1, 16);
+    indentSpaces_->setValue(std::clamp(indent.spaces, 1, 16));
+    indentForm->addRow(QStringLiteral("Відступ"), indentMode_);
+    indentForm->addRow(QStringLiteral("Кількість пробілів"), indentSpaces_);
+    indentLayout->addLayout(indentForm);
+    auto *indentHint = new QLabel(
+      QStringLiteral("Enter повторює рівень блоку. Tab додає один рівень, Shift+Tab забирає. "
+                     "У режимі табуляції кількість пробілів задає ширину таба на екрані."),
+      indentTab);
+    indentHint->setWordWrap(true);
+    indentLayout->addWidget(indentHint);
+    indentLayout->addStretch(1);
+    tabs->addTab(indentTab, QStringLiteral("Відступи"));
 
     layout->addWidget(tabs);
     auto *buttons = new QDialogButtonBox(QDialogButtonBox::Save | QDialogButtonBox::Cancel, this);
@@ -238,6 +290,13 @@ public:
     value.button = colorOf(themeButton_);
     value.highlight = colorOf(themeHighlight_);
     value.highlightText = colorOf(themeHighlightText_);
+    return value;
+  }
+
+  [[nodiscard]] IndentSettings selectedIndent() const {
+    IndentSettings value;
+    value.tabs = indentMode_->currentIndex() == 1;
+    value.spaces = indentSpaces_->value();
     return value;
   }
 
@@ -411,4 +470,6 @@ private:
   QPushButton *themeButton_ = nullptr;
   QPushButton *themeHighlight_ = nullptr;
   QPushButton *themeHighlightText_ = nullptr;
+  QComboBox *indentMode_ = nullptr;
+  QSpinBox *indentSpaces_ = nullptr;
 };

@@ -427,6 +427,7 @@ private:
       return;
     }
     const std::string source = page_->editor->toPlainText().toStdString();
+    const ngl::core::IndentStyle indent = page_->editor->indentStyle();
     const std::uint64_t revision = page_->checker->revision();
     auto *watcher = new QFutureWatcher<ngl::core::FormatResult>(this);
     connect(watcher, &QFutureWatcher<ngl::core::FormatResult>::finished, this,
@@ -449,9 +450,9 @@ private:
               page_->editor->applyFormattedText(QString::fromStdString(result.text));
               statusLabel_->setText(QStringLiteral("Відформатовано"));
             });
-    watcher->setFuture(QtConcurrent::run([source] {
+    watcher->setFuture(QtConcurrent::run([source, indent] {
       ngl::core::Engine engine;
-      return engine.format(source);
+      return engine.format(source, indent);
     }));
   }
 
@@ -567,25 +568,29 @@ private:
   void configureEditor() {
     QSettings settings(QStringLiteral("Nightingale"), QStringLiteral("Nightingale"));
     EditorSettingsDialog dialog(page_->editor->font(), loadSyntaxHighlightSettings(settings),
-                                loadWindowThemeSettings(settings), this);
+                                loadWindowThemeSettings(settings), loadIndentSettings(settings),
+                                this);
     if (dialog.exec() != QDialog::Accepted) {
       return;
     }
     const QFont font = dialog.selectedFont();
     const SyntaxHighlightSettings syntax = dialog.selectedSyntax();
     const WindowThemeSettings theme = dialog.selectedTheme();
+    const IndentSettings indent = dialog.selectedIndent();
     for (int index = 0; editors_ != nullptr && index < editors_->count(); ++index) {
       EditorPage *tab = pageAt(index);
       if (tab == nullptr) {
         continue;
       }
       tab->editor->setFont(font);
+      tab->editor->setIndent(indent.tabs, indent.spaces);
       tab->highlighter->applySyntaxSettings(syntax);
     }
     applyWindowTheme(theme);
-    if (!saveEditorFont(settings, font) || !saveAppearanceSettings(settings, syntax, theme)) {
+    if (!saveEditorFont(settings, font) || !saveAppearanceSettings(settings, syntax, theme) ||
+        !saveIndentSettings(settings, indent)) {
       QMessageBox::warning(this, QStringLiteral("Налаштування"),
-                           QStringLiteral("Не вдалося зберегти налаштування шрифту."));
+                           QStringLiteral("Не вдалося зберегти налаштування редактора."));
     }
   }
 
@@ -807,7 +812,9 @@ private:
     layout->addWidget(tab->editor);
     QSettings settings(QStringLiteral("Nightingale"), QStringLiteral("Nightingale"));
     const QFont font = loadEditorFont(settings);
+    const IndentSettings indent = loadIndentSettings(settings);
     tab->editor->setFont(font);
+    tab->editor->setIndent(indent.tabs, indent.spaces);
     tab->highlighter =
       new LineHighlighter(tab->editor->document(), tab->editor->palette().color(QPalette::Base));
     tab->highlighter->setParent(tab);

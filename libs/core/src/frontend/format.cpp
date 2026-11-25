@@ -15,7 +15,19 @@ bool operatorWords(TokenKind kind) {
          kind == TokenKind::LessEqual || kind == TokenKind::NotEqual;
 }
 
-std::u32string formatLine(std::u32string_view line, int &indent) {
+void appendIndent(std::u32string &result, int levels, const IndentStyle &style) {
+  if (levels <= 0) {
+    return;
+  }
+  if (style.tabs) {
+    result.append(static_cast<std::size_t>(levels), U'\t');
+    return;
+  }
+  const int width = std::clamp(style.spaces, 1, 16);
+  result.append(static_cast<std::size_t>(levels) * static_cast<std::size_t>(width), U' ');
+}
+
+std::u32string formatLine(std::u32string_view line, int &indent, const IndentStyle &style) {
   const LexResult lexed = lex(toUtf8(line));
   std::vector<Token> tokens = lexed.tokens;
   if (!tokens.empty() && tokens.back().kind == TokenKind::End) {
@@ -29,7 +41,7 @@ std::u32string formatLine(std::u32string_view line, int &indent) {
   std::u32string result;
   std::size_t lastEnd = 0;
   if (!tokens.empty()) {
-    result.append(static_cast<std::size_t>(lineIndent) * 4, U' ');
+    appendIndent(result, lineIndent, style);
   }
   for (std::size_t index = 0; index < tokens.size(); ++index) {
     const Token &token = tokens[index];
@@ -69,7 +81,7 @@ std::u32string formatLine(std::u32string_view line, int &indent) {
   const std::size_t comment = line.find(U"//", lastEnd);
   if (comment != std::u32string_view::npos) {
     if (tokens.empty()) {
-      result.append(static_cast<std::size_t>(lineIndent) * 4, U' ');
+      appendIndent(result, lineIndent, style);
     } else {
       result.push_back(U' ');
     }
@@ -80,7 +92,10 @@ std::u32string formatLine(std::u32string_view line, int &indent) {
 
 } // namespace
 
-FormatResult Engine::format(std::string_view source) const {
+FormatResult Engine::format(std::string_view source, IndentStyle style) const {
+  if (style.spaces < 1 || style.spaces > 16) {
+    style.spaces = 4;
+  }
   FormatResult result;
   result.text = std::string(source);
   const ParseResult parsed = parse(source);
@@ -105,7 +120,8 @@ FormatResult Engine::format(std::string_view source) const {
     const std::size_t end = newline == std::u32string::npos ? original.size() : newline;
     const bool carriageReturn = end > start && original[end - 1] == U'\r';
     formatted += formatLine(
-      std::u32string_view(original).substr(start, end - start - (carriageReturn ? 1 : 0)), indent);
+      std::u32string_view(original).substr(start, end - start - (carriageReturn ? 1 : 0)), indent,
+      style);
     if (carriageReturn) {
       formatted.push_back(U'\r');
     }

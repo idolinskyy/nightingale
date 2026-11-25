@@ -249,6 +249,7 @@ points, such as a letter followed by a combining mark, occupies several position
 
 With no arguments the command reads a line at a time and remembers names.
 `…` means the sentence is still open. `скасувати` drops that unfinished text.
+Internal loop slots such as `$межа` are not reclaimed during a long session.
 `--допомога` prints the usage.
 
 ## Input And Library
@@ -329,7 +330,8 @@ names are not guessed.
 “Редагування → Знайти” (`Ctrl+F`) opens case-insensitive forward/backward
 search with wrapping. The search toolbar can replace the current match or all matches. “Редагування → Форматувати” (`Ctrl+Shift+I`) normalizes
 block indentation and spacing between tokens. It preserves name spelling,
-quoted text, comments, and periods, using four spaces per block level.
+quoted text, comments, and periods. The block width comes from the editor settings:
+spaces or a tab. The default is four spaces.
 Syntactically invalid text is not changed, and the engine checks that the
 formatted token sequence is unchanged. Formatting is one undoable edit and
 its result is discarded if the text changed while formatting was running.
@@ -346,7 +348,7 @@ backgrounds and light yellow on dark ones to distinguish
 them from Cyrillic, such as Latin `y` from Ukrainian `у`. In mixed identifiers
 only Latin letters are highlighted; strings and comments retain their colors.
 
-The Settings menu has Font, Highlighting, and Window Theme tabs. Highlighting offers
+The Settings menu has Font, Highlighting, Window Theme, and Indent tabs. Highlighting offers
 light, dark, and contrast presets plus separate colors and styles for keywords, strings,
 comments, numbers, and Latin letters. The Window Theme tab controls window, editor,
 button, selection, and selection-text colors.
@@ -357,8 +359,12 @@ selection for future launches, while “Скасувати” leaves it unchange
 setting affects program text, not the output pane, and is stored per user
 using Qt's platform settings.
 On Linux this is usually `~/.config/Nightingale/Nightingale.conf`, or the
-corresponding file under `$XDG_CONFIG_HOME`; the keys are `editor/fontFamily`
-and `editor/fontSize`. Invalid stored values fall back to their defaults.
+corresponding file under `$XDG_CONFIG_HOME`; the keys are `editor/fontFamily`,
+`editor/fontSize`, `editor/indentTabs`, and `editor/indentSpaces`. Invalid stored values fall back to their defaults.
+The Indent tab chooses spaces or a tab character and a width from 1 to 16 spaces.
+Enter places the new line at the block level, Tab adds one level, and Shift+Tab removes one.
+`кінець` and `інакше` at the start of a line move to that word's level.
+Indentation does not change the program: a block ends at `кінець`, not at the spaces.
 
 ```sh
 ./build/gui/apps/gui/nightingale-gui
