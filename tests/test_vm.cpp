@@ -1746,5 +1746,70 @@ TEST_CASE("List element assignment and square root") {
   const auto root = engine.run("написати корінь з -4.", negative);
   REQUIRE(root.status == ngl::core::RunStatus::Error);
   REQUIRE_FALSE(root.diagnostics.empty());
-  REQUIRE(root.diagnostics.front().message.find("Корінь") != std::string::npos);
+  REQUIRE(root.diagnostics.front().message.find("корінь") != std::string::npos);
+}
+
+TEST_CASE("Named action arguments and extra math") {
+  ngl::core::Engine engine;
+  std::ostringstream stream;
+  const char *source = R"(дія площа з шириною та висотою дає
+    повернути ширина * 10 + висота.
+кінець.
+написати площа з 2 та 3.
+написати площа з висотою = 3 та шириною = 2.
+написати площа з ширина = 2 та висота = 3.
+написати квадратний-корінь з 9.
+написати корінь з 9.
+написати мінімум з 4 та -3.
+написати максимум з 4 та -3.
+написати донизу з -1.2.
+написати догори з 3.2.
+сіяти з 7.
+написати випадкове з 1 та 6.
+якщо пі > 3 і пі < 4 тоді
+    написати «пі».
+кінець.
+)";
+  REQUIRE(engine.run(source, stream).status == ngl::core::RunStatus::Ok);
+  std::ostringstream again;
+  REQUIRE(engine.run(source, again).status == ngl::core::RunStatus::Ok);
+  REQUIRE(stream.str() == again.str());
+  const std::string prefix = "23\n23\n23\n3\n3\n-3\n4\n-2\n4\n";
+  REQUIRE(stream.str().starts_with(prefix));
+  REQUIRE(stream.str().ends_with("пі\n"));
+  const auto value = std::stoi(stream.str().substr(prefix.size()));
+  REQUIRE(value >= 1);
+  REQUIRE(value <= 6);
+
+  const auto missing = engine.run("дія площа з шириною та висотою дає\n"
+                                  "повернути ширина.\nкінець.\n"
+                                  "написати площа з шириною = 1.\n",
+                                  stream);
+  REQUIRE(missing.status == ngl::core::RunStatus::Error);
+  REQUIRE(missing.diagnostics.front().message.find("Бракує") != std::string::npos);
+
+  const auto unknown = engine.run("дія площа з шириною та висотою дає\n"
+                                  "повернути ширина.\nкінець.\n"
+                                  "написати площа з глибиною = 1 та шириною = 2.\n",
+                                  stream);
+  REQUIRE(unknown.status == ngl::core::RunStatus::Error);
+  REQUIRE(unknown.diagnostics.front().message.find("немає параметра") != std::string::npos);
+
+  const auto duplicate = engine.run("дія площа з шириною та висотою дає\n"
+                                    "повернути ширина.\nкінець.\n"
+                                    "написати площа з шириною = 1 та шириною = 2.\n",
+                                    stream);
+  REQUIRE(duplicate.status == ngl::core::RunStatus::Error);
+  REQUIRE(duplicate.diagnostics.front().message.find("двічі") != std::string::npos);
+
+  const auto mixed = engine.run("дія площа з шириною та висотою дає\n"
+                                "повернути ширина.\nкінець.\n"
+                                "написати площа з 1 та висотою = 2.\n",
+                                stream);
+  REQUIRE(mixed.status == ngl::core::RunStatus::Error);
+  REQUIRE(mixed.diagnostics.front().message.find("змішувати") != std::string::npos);
+
+  const auto low = engine.run("сіяти з 1.\nнаписати випадкове з 6 та 1.\n", stream);
+  REQUIRE(low.status == ngl::core::RunStatus::Error);
+  REQUIRE(low.diagnostics.front().message.find("Нижня межа") != std::string::npos);
 }

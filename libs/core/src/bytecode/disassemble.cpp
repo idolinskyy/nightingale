@@ -157,6 +157,13 @@ namespace {
       : instruction.a == static_cast<std::uint32_t>(NativeId::AppendFile) ? "записати"
       : instruction.a == static_cast<std::uint32_t>(NativeId::Now)        ? "зараз"
       : instruction.a == static_cast<std::uint32_t>(NativeId::Sqrt)       ? "корінь"
+      : instruction.a == static_cast<std::uint32_t>(NativeId::Min)        ? "мінімум"
+      : instruction.a == static_cast<std::uint32_t>(NativeId::Max)        ? "максимум"
+      : instruction.a == static_cast<std::uint32_t>(NativeId::Floor)      ? "донизу"
+      : instruction.a == static_cast<std::uint32_t>(NativeId::Ceil)       ? "догори"
+      : instruction.a == static_cast<std::uint32_t>(NativeId::Pi)         ? "пі"
+      : instruction.a == static_cast<std::uint32_t>(NativeId::Random)     ? "випадкове"
+      : instruction.a == static_cast<std::uint32_t>(NativeId::Seed)       ? "сіяти"
                                                                           : "дія";
     return std::format("{}  {}  argc {}", instruction.a, name, instruction.b);
   }

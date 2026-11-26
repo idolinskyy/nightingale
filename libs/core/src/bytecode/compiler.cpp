@@ -342,6 +342,7 @@ private:
       }
       function.name = statement.name;
       function.arity = static_cast<int>(statement.params.size());
+      function.parameters = statement.params;
       function.chunk = {};
       function.localCount = 0;
       return;
@@ -352,6 +353,7 @@ private:
     function.origin = currentOrigin_;
     function.key = key;
     function.arity = static_cast<int>(statement.params.size());
+    function.parameters = statement.params;
     program_.functions.push_back(std::move(function));
   }
 
@@ -675,8 +677,34 @@ private:
     if (matchesExact("зараз") || key == nounKey("зараз")) {
       return Binding{BindingKind::Native, static_cast<std::uint32_t>(NativeId::Now), 0, "зараз"};
     }
+    if (matchesExact("квадратний-корінь")) {
+      return Binding{BindingKind::Native, static_cast<std::uint32_t>(NativeId::Sqrt), 1,
+                     "квадратний-корінь"};
+    }
     if (matchesExact("корінь") || key == nounKey("корінь")) {
       return Binding{BindingKind::Native, static_cast<std::uint32_t>(NativeId::Sqrt), 1, "корінь"};
+    }
+    if (matchesExact("мінімум") || key == nounKey("мінімум")) {
+      return Binding{BindingKind::Native, static_cast<std::uint32_t>(NativeId::Min), 2, "мінімум"};
+    }
+    if (matchesExact("максимум") || key == nounKey("максимум")) {
+      return Binding{BindingKind::Native, static_cast<std::uint32_t>(NativeId::Max), 2, "максимум"};
+    }
+    if (matchesExact("донизу") || key == nounKey("донизу")) {
+      return Binding{BindingKind::Native, static_cast<std::uint32_t>(NativeId::Floor), 1, "донизу"};
+    }
+    if (matchesExact("догори") || key == nounKey("догори")) {
+      return Binding{BindingKind::Native, static_cast<std::uint32_t>(NativeId::Ceil), 1, "догори"};
+    }
+    if (matchesExact("пі") || key == nounKey("пі")) {
+      return Binding{BindingKind::Native, static_cast<std::uint32_t>(NativeId::Pi), 0, "пі"};
+    }
+    if (matchesExact("випадкове") || key == nounKey("випадкове")) {
+      return Binding{BindingKind::Native, static_cast<std::uint32_t>(NativeId::Random), 0,
+                     "випадкове"};
+    }
+    if (matchesExact("сіяти") || key == nounKey("сіяти")) {
+      return Binding{BindingKind::Native, static_cast<std::uint32_t>(NativeId::Seed), 1, "сіяти"};
     }
     const Binding declared = lookupDictionary(name);
     if (declared.kind != BindingKind::Missing) {
@@ -697,7 +725,10 @@ private:
       {"число", NativeId::Number, 1},        {"округлити", NativeId::Round, 1},
       {"остача", NativeId::Remainder, 2},    {"модуль", NativeId::Abs, 1},
       {"записати", NativeId::AppendFile, 2}, {"зараз", NativeId::Now, 0},
-      {"корінь", NativeId::Sqrt, 1},
+      {"корінь", NativeId::Sqrt, 1},         {"мінімум", NativeId::Min, 2},
+      {"максимум", NativeId::Max, 2},        {"донизу", NativeId::Floor, 1},
+      {"догори", NativeId::Ceil, 1},         {"пі", NativeId::Pi, 0},
+      {"випадкове", NativeId::Random, 0},    {"сіяти", NativeId::Seed, 1},
     };
     const auto stems = names_.stems(name);
     if (stems.empty()) {
@@ -1484,9 +1515,105 @@ private:
     emitLoad(binding, expr.line, expr.column);
   }
 
+  [[nodiscard]] int parameterIndex(const std::string &given,
+                                   const std::vector<std::string> &parameters, bool &ambiguous) {
+    ambiguous = false;
+    const std::string key = nounKey(given);
+    int found = -1;
+    int count = 0;
+    for (std::size_t index = 0; index < parameters.size(); ++index) {
+      if (nounKey(parameters[index]) == key) {
+        found = static_cast<int>(index);
+        ++count;
+      }
+    }
+    if (count == 1) {
+      return found;
+    }
+    if (count > 1) {
+      ambiguous = true;
+      return -1;
+    }
+    const auto stems = names_.stems(given);
+    if (stems.empty()) {
+      return -1;
+    }
+    int stemFound = -1;
+    for (std::size_t index = 0; index < parameters.size(); ++index) {
+      const auto candidateStems = names_.stems(parameters[index]);
+      int common = 0;
+      for (const std::string &stem : stems) {
+        for (const std::string &candidate : candidateStems) {
+          if (stem == candidate) {
+            ++common;
+          }
+        }
+      }
+      if (common == 0) {
+        continue;
+      }
+      if (common > 1 || stemFound >= 0) {
+        ambiguous = true;
+        return -1;
+      }
+      stemFound = static_cast<int>(index);
+    }
+    return stemFound;
+  }
+
+  void compileNamedCall(const Expr &expr, const Binding &binding) {
+    if (binding.kind != BindingKind::Function || binding.index >= program_.functions.size()) {
+      fail(expr.line, expr.column, "Іменовані аргументи можна передавати лише оголошеній дії.");
+      return;
+    }
+    const std::vector<std::string> &parameters = program_.functions[binding.index].parameters;
+    std::vector<const Expr *> ordered(parameters.size(), nullptr);
+    std::vector<bool> seen(parameters.size(), false);
+    for (std::size_t index = 0; index < expr.kids.size(); ++index) {
+      const std::string given = index < expr.fields.size() ? expr.fields[index] : std::string{};
+      bool ambiguous = false;
+      const int match = parameterIndex(given, parameters, ambiguous);
+      if (ambiguous) {
+        fail(expr.line, expr.column, "Ім'я «" + given + "» відповідає кільком параметрам.");
+        return;
+      }
+      if (match < 0) {
+        fail(expr.line, expr.column,
+             "У дії «" + binding.name + "» немає параметра «" + given + "».");
+        return;
+      }
+      const auto slot = static_cast<std::size_t>(match);
+      if (seen[slot]) {
+        fail(expr.line, expr.column, "Аргумент «" + given + "» передано двічі.");
+        return;
+      }
+      seen[slot] = true;
+      ordered[slot] = expr.kids[index].get();
+    }
+    for (std::size_t index = 0; index < seen.size(); ++index) {
+      if (!seen[index]) {
+        fail(expr.line, expr.column, "Бракує аргументу «" + parameters[index] + "».");
+        return;
+      }
+    }
+    for (const Expr *argument : ordered) {
+      compileExpr(argument);
+    }
+    emit(Op::Call, binding.index, static_cast<std::uint32_t>(parameters.size()), expr.line,
+         expr.column);
+  }
+
   void compileCall(const Expr &expr) {
-    for (const auto &arg : expr.kids) {
-      compileExpr(arg.get());
+    bool named = false;
+    bool positional = false;
+    for (std::size_t index = 0; index < expr.kids.size(); ++index) {
+      const bool hasName = index < expr.fields.size() && !expr.fields[index].empty();
+      named = named || hasName;
+      positional = positional || !hasName;
+    }
+    if (named && positional) {
+      fail(expr.line, expr.column, "Іменований аргумент не можна змішувати з позиційним.");
+      return;
     }
     Binding binding = lookup(expr.text);
     const int argc = static_cast<int>(expr.kids.size());
@@ -1511,10 +1638,22 @@ private:
       fail(expr.line, expr.column, "«" + expr.text + "» не є дією.");
       return;
     }
-    if (binding.arity != argc) {
+    if (named) {
+      compileNamedCall(expr, binding);
+      return;
+    }
+    for (const auto &arg : expr.kids) {
+      compileExpr(arg.get());
+    }
+    const bool random = binding.kind == BindingKind::Native &&
+                        binding.index == static_cast<std::uint32_t>(NativeId::Random);
+    if (random ? (argc != 0 && argc != 2) : binding.arity != argc) {
+      const std::string expected =
+        random ? "0 або 2 аргументи"
+               : std::to_string(binding.arity) + " " + argumentWord(binding.arity);
       fail(expr.line, expr.column,
-           "Дія «" + binding.name + "» очікує " + std::to_string(binding.arity) + " " +
-             argumentWord(binding.arity) + ", а отримала " + std::to_string(argc) + ".");
+           "Дія «" + binding.name + "» очікує " + expected + ", а отримала " +
+             std::to_string(argc) + ".");
       return;
     }
     const Op op = binding.kind == BindingKind::Function ? Op::Call : Op::CallNative;

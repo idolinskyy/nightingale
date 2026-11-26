@@ -668,7 +668,8 @@ private:
         return call;
       }
       if ((nounKey(name.text) == lengthKey() || folded == "модуль" || folded == "округлити" ||
-           folded == "корінь") &&
+           folded == "корінь" || folded == "квадратний-корінь" || folded == "донизу" ||
+           folded == "догори" || folded == "сіяти") &&
           startsExpression()) {
         auto call = makeExpr(ExprKind::Call, name);
         call->text = name.text;
@@ -725,6 +726,30 @@ private:
     return record;
   }
 
+  [[nodiscard]] bool startsNamedArgument() const {
+    return isName() && next().kind == TokenKind::Equal;
+  }
+
+  void parseCallArgument(Expr &call, bool &named, bool &positional) {
+    if (startsNamedArgument()) {
+      if (positional) {
+        errorAt(peek(), "Іменований аргумент не можна змішувати з позиційним.");
+      }
+      named = true;
+      const Token parameter = advance();
+      advance();
+      call.fields.push_back(parameter.text);
+      call.kids.push_back(parseExpression());
+      return;
+    }
+    if (named) {
+      errorAt(peek(), "Після іменованого аргументу очікується ім'я параметра.");
+    }
+    positional = true;
+    call.fields.push_back({});
+    call.kids.push_back(parseExpression());
+  }
+
   ExprPtr parseCall(const Token &name) {
     advance();
     auto call = makeExpr(ExprKind::Call, name);
@@ -733,14 +758,16 @@ private:
       errorAt(peek(), "Очікувався аргумент дії «" + name.text + "».");
       return call;
     }
-    call->kids.push_back(parseExpression());
+    bool named = false;
+    bool positional = false;
+    parseCallArgument(*call, named, positional);
     while (check(TokenKind::Comma) || check(TokenKind::AndAlso)) {
       advance();
       if (!startsExpression()) {
         errorAt(peek(), "Очікувався аргумент дії «" + name.text + "».");
         break;
       }
-      call->kids.push_back(parseExpression());
+      parseCallArgument(*call, named, positional);
     }
     return call;
   }

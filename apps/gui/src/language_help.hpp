@@ -199,6 +199,14 @@ private:
       {QStringLiteral("число"), QStringLiteral("types")},
       {QStringLiteral("округлити"), QStringLiteral("operators")},
       {QStringLiteral("корінь"), QStringLiteral("operators")},
+      {QStringLiteral("квадратний-корінь"), QStringLiteral("operators")},
+      {QStringLiteral("мінімум"), QStringLiteral("operators")},
+      {QStringLiteral("максимум"), QStringLiteral("operators")},
+      {QStringLiteral("донизу"), QStringLiteral("operators")},
+      {QStringLiteral("догори"), QStringLiteral("operators")},
+      {QStringLiteral("пі"), QStringLiteral("operators")},
+      {QStringLiteral("випадкове"), QStringLiteral("operators")},
+      {QStringLiteral("сіяти"), QStringLiteral("operators")},
       {QStringLiteral("остача"), QStringLiteral("operators")},
       {QStringLiteral("модуль"), QStringLiteral("operators")},
     };
@@ -315,16 +323,24 @@ private:
   повернути ширина * висота.
 кінець.
 
-написати площа 2, 3.</pre>
+нехай поле це площа з 6 та 7.
+нехай інше це площа з висотою = 7 та шириною = 6.</pre>
 <p>Параметри перелічують після <code>з</code> і розділяють <code>та</code> або комою.
 Виклик пише аргументи через кому або <code>а також</code>.
+Іменований аргумент пише ім'я параметра, знак <code>=</code> і значення.
+У такому виклику іменовані всі аргументи, тож їхній порядок може бути будь-яким.
+Ім'я зіставляється з параметром тими самими правилами, що й у тексті дії.
+Невідоме ім'я, повторення і пропущений параметр — помилка компіляції.
+У дужках <code>=</code> лишається порівнянням: <code>(ширина = 6)</code>.
 <code>повернути вираз.</code> завершує дію і лишає значення виклику.
 Дія без <code>повернути</code> дає порожнє значення.
 Дію можна оголосити нижче за виклик у тому самому тексті.</p>
 <p>Вбудовані дії: <code>кількість</code> і <code>довжина</code> для списку, тексту й запису;
 <code>текст</code>; <code>число</code>; <code>округлити</code>; <code>остача</code>;
-<code>модуль</code>; <code>корінь</code>; <code>прочитати файл</code>; <code>записати</code>;
-<code>зараз</code>.</p>
+<code>модуль</code>; <code>корінь</code> і <code>квадратний-корінь</code>;
+<code>мінімум</code>; <code>максимум</code>; <code>донизу</code>; <code>догори</code>;
+<code>пі</code>; <code>сіяти</code>; <code>випадкове</code>;
+<code>прочитати файл</code>; <code>записати</code>; <code>зараз</code>.</p>
 
 <a name="include"></a><h2 id="include">Кілька файлів</h2>
 <pre>включити «фігури.слв».
@@ -353,6 +369,11 @@ private:
 <li><code>*</code> <code>помножити на</code>, <code>/</code> <code>поділити на</code> і <code>%</code> <code>остача</code></li>
 <li><code>**</code> — степінь, праворуч: <code>2 ** 3 ** 2</code> це <code>2 ** (3 ** 2)</code>, тобто 512</li>
 </ol>
+<p><code>квадратний-корінь</code> і коротша назва <code>корінь</code> беруть невід'ємне число.
+<code>мінімум</code> і <code>максимум</code> порівнюють два числа.
+<code>донизу</code> відкидає дробову частину в бік менших чисел, <code>догори</code> — у бік більших.
+<code>пі</code> не має аргументів. <code>сіяти з 1.</code> задає початок випадкових чисел для цього запуску,
+<code>випадкове з 1 та 6</code> дає ціле від першої межі до другої включно, а <code>випадкове</code> без аргументів — дробове від 0 до 1, не включаючи 1.</p>
 <p>Унарний мінус слабший за степінь: <code>-2 ** 2</code> це <code>-(2 ** 2)</code>, тобто −4.
 <code>2 ** -2</code> підносить до степеня −2. Мінус перед числом, іменем або дужкою є унарним.
 Ділення на нуль і остача від ділення на нуль — помилка виконання. Результат, який не є скінченним числом, теж помилка.</p>

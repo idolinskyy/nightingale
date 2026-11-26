@@ -73,6 +73,10 @@ checks a stop flag between instructions, which is how the editor halts a run.
 Values are dynamic: number, text, bool (`так` / `ні`), list, record, and empty.
 A decimal is `3.5` or `3,5` with no space. The period after the number ends the sentence.
 Unknown names and the wrong number of arguments are rejected before execution.
+Beside a positional call, an action accepts arguments by parameter name:
+`площа з висотою = 7 та шириною = 6`. Those arguments may appear in any order,
+and every argument of that call is named. An unknown name, a repeated name, or
+a missing parameter is a compile error. Inside parentheses, `=` remains a comparison.
 
 ## Checking And Bytecode
 
@@ -166,7 +170,7 @@ period. A block ends with `кінець`.
 - `зупинити.` exits the nearest loop; `далі.` starts its next iteration
 - `дія ім'я з параметром та параметром дає` … `повернути вираз.` … `кінець.`
 - `включити «фігури.слв».` reads that file relative to the file which contains the sentence. A cycle is an error that lists the path. Names from the included file are visible after the sentence. The same action name in two files is a compile error.
-- call: `площа з 4 та 5`; `довжина тексту`; `прочитати`
+- call: `площа з 4 та 5`; `площа з шириною = 4 та висотою = 5`; `довжина тексту`; `прочитати`
 - list: `список з 1, 2 та 3`
 - list element: `елемент 1 у числах` (indices start at one)
 - element write: `нехай елемент 2 у числах це 9.`; `нехай елемент це 4.` remains a name declaration
@@ -266,10 +270,17 @@ is no sandbox.
 
 `зараз` returns local system date and time as `YYYY-MM-DD HH:MM:SS` in the
 system time zone. Math actions include `округлити з 2.5`,
-`модуль з (число «-3.5»)`, `корінь з 9`, and `остача з 7 та 3`. Rounding halves goes away
-from zero; the remainder has the dividend's sign. A zero divisor, a negative
-square-root argument, or an incorrect argument type is an error. Unary
-`округлити`, `модуль`, and `корінь` also work without `з`.
+`модуль з (число «-3.5»)`, `квадратний-корінь з 9` (the short name `корінь`),
+`остача з 7 та 3`, `мінімум з -2 та 5`, `максимум з -2 та 5`,
+`донизу з -1.2`, and `догори з 3.2`. `пі` takes no arguments.
+`сіяти з 1.` seeds the random numbers of this run.
+`випадкове з 1 та 6` returns an integer from the first bound through the second,
+and `випадкове` alone returns a fraction from 0 up to but not including 1.
+Rounding halves goes away from zero; the remainder has the dividend's sign.
+A zero divisor, a negative square-root argument, a non-integer or reversed
+random bound, or an incorrect argument type is an error. Unary
+`округлити`, `модуль`, `корінь`, `квадратний-корінь`, `донизу`, `догори`, and
+`сіяти` also work without `з`.
 `нехай елемент 2 у числах це 9.` writes a list element. `нехай елемент це 4.`
 remains a name declaration. Name forms not matched by the previous rules may be recognized
 using the Hunspell dictionary.

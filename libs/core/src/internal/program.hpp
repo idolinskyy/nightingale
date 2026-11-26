@@ -62,7 +62,14 @@ enum class NativeId : std::uint32_t {
   ReadFile,
   AppendFile,
   Now,
-  Sqrt
+  Sqrt,
+  Min,
+  Max,
+  Floor,
+  Ceil,
+  Pi,
+  Random,
+  Seed
 };
 
 struct Instruction {
@@ -105,6 +112,7 @@ struct CompiledFunction {
   std::string name;
   std::string key;
   int arity = 0;
+  std::vector<std::string> parameters;
   Chunk chunk;
   std::uint32_t localCount = 0;
   std::string origin;

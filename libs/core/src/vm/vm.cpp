@@ -10,7 +10,9 @@
 #include <iostream>
 #include <iterator>
 #include <limits>
+#include <numbers>
 #include <optional>
+#include <random>
 #include <sstream>
 #include <string_view>
 #include <utility>
@@ -244,6 +246,7 @@ private:
   std::vector<Frame> frames_;
   std::vector<Value> stack_;
   ExecResult result_;
+  std::mt19937 random_{std::random_device{}()};
 
   void fail(const Instruction &instruction, const std::string &message) {
     if (result_.status != RunStatus::Ok) {
@@ -385,6 +388,21 @@ private:
       return false;
     }
     number = value.number;
+    return true;
+  }
+
+  [[nodiscard]] bool asWhole(const Instruction &instruction, const Value &value, long long &number,
+                             const std::string &message) {
+    double raw = 0;
+    if (!asNumber(instruction, value, raw)) {
+      return false;
+    }
+    constexpr double limit = 9007199254740992.0;
+    if (raw != std::trunc(raw) || std::abs(raw) > limit) {
+      fail(instruction, message);
+      return false;
+    }
+    number = static_cast<long long>(raw);
     return true;
   }
 
@@ -1001,7 +1019,7 @@ private:
       result.kind = ValueKind::Number;
       if (instruction.a == static_cast<std::uint32_t>(NativeId::Sqrt)) {
         if (first < 0) {
-          fail(instruction, "Корінь визначений лише для невід'ємного числа.");
+          fail(instruction, "Квадратний корінь визначений лише для невід'ємного числа.");
           return;
         }
         result.number = std::sqrt(first);
@@ -1011,6 +1029,94 @@ private:
                           ? std::abs(first)
                           : std::round(first);
       }
+      push(std::move(result));
+      return;
+    }
+    if (instruction.a == static_cast<std::uint32_t>(NativeId::Min) ||
+        instruction.a == static_cast<std::uint32_t>(NativeId::Max) ||
+        instruction.a == static_cast<std::uint32_t>(NativeId::Floor) ||
+        instruction.a == static_cast<std::uint32_t>(NativeId::Ceil)) {
+      const bool pair = instruction.a == static_cast<std::uint32_t>(NativeId::Min) ||
+                        instruction.a == static_cast<std::uint32_t>(NativeId::Max);
+      if (args.size() != (pair ? 2U : 1U)) {
+        fail(instruction, "Хибна кількість аргументів математичної дії.");
+        return;
+      }
+      double first = 0;
+      double second = 0;
+      if (!asNumber(instruction, args[0], first) ||
+          (pair && !asNumber(instruction, args[1], second))) {
+        return;
+      }
+      Value result;
+      result.kind = ValueKind::Number;
+      if (instruction.a == static_cast<std::uint32_t>(NativeId::Min)) {
+        result.number = first < second ? first : second;
+      } else if (instruction.a == static_cast<std::uint32_t>(NativeId::Max)) {
+        result.number = first > second ? first : second;
+      } else if (instruction.a == static_cast<std::uint32_t>(NativeId::Floor)) {
+        result.number = std::floor(first);
+      } else {
+        result.number = std::ceil(first);
+      }
+      push(std::move(result));
+      return;
+    }
+    if (instruction.a == static_cast<std::uint32_t>(NativeId::Pi)) {
+      if (!args.empty()) {
+        fail(instruction, "«пі» не має аргументів.");
+        return;
+      }
+      Value result;
+      result.kind = ValueKind::Number;
+      result.number = std::numbers::pi;
+      push(std::move(result));
+      return;
+    }
+    if (instruction.a == static_cast<std::uint32_t>(NativeId::Seed)) {
+      if (args.size() != 1) {
+        fail(instruction, "«сіяти» очікує 1 аргумент.");
+        return;
+      }
+      long long seed = 0;
+      if (!asWhole(instruction, args[0], seed, "Сіяти можна лише цілим невід'ємним числом.")) {
+        return;
+      }
+      if (seed < 0 || seed > 4294967295LL) {
+        fail(instruction, "Сіяти можна лише цілим невід'ємним числом.");
+        return;
+      }
+      random_.seed(static_cast<std::mt19937::result_type>(seed));
+      push(std::move(args[0]));
+      return;
+    }
+    if (instruction.a == static_cast<std::uint32_t>(NativeId::Random)) {
+      if (args.empty()) {
+        std::uniform_real_distribution<double> unit(0.0, 1.0);
+        Value result;
+        result.kind = ValueKind::Number;
+        result.number = unit(random_);
+        push(std::move(result));
+        return;
+      }
+      if (args.size() != 2) {
+        fail(instruction, "«випадкове» очікує 0 або 2 аргументи.");
+        return;
+      }
+      long long low = 0;
+      long long high = 0;
+      if (!asWhole(instruction, args[0], low, "Межі випадкового числа мають бути цілими.") ||
+          !asWhole(instruction, args[1], high, "Межі випадкового числа мають бути цілими.")) {
+        return;
+      }
+      if (low > high) {
+        fail(instruction, "Нижня межа більша за верхню.");
+        return;
+      }
+      std::uniform_int_distribution<long long> range(low, high);
+      Value result;
+      result.kind = ValueKind::Number;
+      result.number = static_cast<double>(range(random_));
       push(std::move(result));
       return;
     }
