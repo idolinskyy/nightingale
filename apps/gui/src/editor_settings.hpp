@@ -29,6 +29,7 @@ struct SyntaxHighlightSettings {
   bool keywordBold = true;
   bool stringItalic = false;
   bool commentItalic = true;
+  bool keywordUnderline = false;
 };
 
 struct WindowThemeSettings {
@@ -194,7 +195,8 @@ struct SelectionColors {
           QColor(255, 210, 90),
           true,
           false,
-          true};
+          true,
+          false};
 }
 
 [[nodiscard]] inline SyntaxHighlightSettings contrastSyntaxPreset() {
@@ -204,6 +206,7 @@ struct SelectionColors {
           QColor(180, 50, 0),
           QColor(120, 75, 0),
           true,
+          false,
           false,
           false};
 }
@@ -362,6 +365,7 @@ inline SyntaxHighlightSettings loadSyntaxHighlightSettings(const QSettings &sett
   value.keywordBold = settings.value("highlight/keywordBold", true).toBool();
   value.stringItalic = settings.value("highlight/stringItalic", false).toBool();
   value.commentItalic = settings.value("highlight/commentItalic", true).toBool();
+  value.keywordUnderline = settings.value("highlight/keywordUnderline", false).toBool();
   return value;
 }
 
@@ -374,6 +378,7 @@ inline void saveSyntaxHighlightSettings(QSettings &settings, const SyntaxHighlig
   settings.setValue("highlight/keywordBold", value.keywordBold);
   settings.setValue("highlight/stringItalic", value.stringItalic);
   settings.setValue("highlight/commentItalic", value.commentItalic);
+  settings.setValue("highlight/keywordUnderline", value.keywordUnderline);
 }
 
 inline WindowThemeSettings loadWindowThemeSettings(const QSettings &settings) {
@@ -457,12 +462,15 @@ public:
                              QStringLiteral("Контрастний"), QStringLiteral("Власний")});
     syntaxLayout->addWidget(syntaxPreset_);
     syntaxKeywordBold_ = new QCheckBox(QStringLiteral("Ключові слова жирним"), syntaxTab);
+    syntaxKeywordUnderline_ = new QCheckBox(QStringLiteral("Ключові слова підкреслено"), syntaxTab);
     syntaxStringItalic_ = new QCheckBox(QStringLiteral("Текст курсивом"), syntaxTab);
     syntaxCommentItalic_ = new QCheckBox(QStringLiteral("Коментарі курсивом"), syntaxTab);
     syntaxKeywordBold_->setChecked(syntax.keywordBold);
+    syntaxKeywordUnderline_->setChecked(syntax.keywordUnderline);
     syntaxStringItalic_->setChecked(syntax.stringItalic);
     syntaxCommentItalic_->setChecked(syntax.commentItalic);
     syntaxLayout->addWidget(syntaxKeywordBold_);
+    syntaxLayout->addWidget(syntaxKeywordUnderline_);
     syntaxLayout->addWidget(syntaxStringItalic_);
     syntaxLayout->addWidget(syntaxCommentItalic_);
     syntaxKeyword_ = addColorRow(syntaxLayout, QStringLiteral("Ключові слова"), syntax.keyword);
@@ -548,6 +556,7 @@ public:
     value.number = colorOf(syntaxNumber_);
     value.latin = colorOf(syntaxLatin_);
     value.keywordBold = syntaxKeywordBold_->isChecked();
+    value.keywordUnderline = syntaxKeywordUnderline_->isChecked();
     value.stringItalic = syntaxStringItalic_->isChecked();
     value.commentItalic = syntaxCommentItalic_->isChecked();
     return value;
@@ -679,6 +688,7 @@ private:
       updateColorButton(pair.button, pair.color);
     }
     syntaxKeywordBold_->setChecked(preset.keywordBold);
+    syntaxKeywordUnderline_->setChecked(preset.keywordUnderline);
     syntaxStringItalic_->setChecked(preset.stringItalic);
     syntaxCommentItalic_->setChecked(preset.commentItalic);
   }
@@ -717,6 +727,7 @@ private:
   QComboBox *syntaxPreset_ = nullptr;
   QComboBox *themePreset_ = nullptr;
   QCheckBox *syntaxKeywordBold_ = nullptr;
+  QCheckBox *syntaxKeywordUnderline_ = nullptr;
   QCheckBox *syntaxStringItalic_ = nullptr;
   QCheckBox *syntaxCommentItalic_ = nullptr;
   QPushButton *syntaxKeyword_ = nullptr;

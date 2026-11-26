@@ -946,6 +946,97 @@ TEST_CASE("Contrast chrome keeps menu, toolbar and settings labels readable", "[
   }
 }
 
+TEST_CASE("Keyword underline is off by default and follows the setting", "[gui]") {
+  qputenv("QT_QPA_PLATFORM", "offscreen");
+  int argc = 1;
+  char applicationName[] = "underline-test";
+  char *argv[] = {applicationName, nullptr};
+  QApplication application(argc, argv);
+
+  REQUIRE_FALSE(SyntaxHighlightSettings{}.keywordUnderline);
+  QTextDocument document;
+  LineHighlighter highlighter(&document);
+  const QString text = QString::fromUtf8("нехай x це 1 + 2 - 3.\n// коментар\n");
+  document.setPlainText(text);
+  highlighter.rehighlight();
+  const auto underlinedAt = [&](int position) {
+    const QTextBlock block = document.findBlock(position);
+    const int column = position - block.position();
+    for (const auto &range : block.layout()->formats()) {
+      if (column >= range.start && column < range.start + range.length) {
+        return range.format.fontUnderline();
+      }
+    }
+    return false;
+  };
+  const int keywordAt = static_cast<int>(text.indexOf(QStringLiteral("нехай")));
+  REQUIRE_FALSE(underlinedAt(keywordAt));
+
+  SyntaxHighlightSettings enabled;
+  enabled.keywordUnderline = true;
+  highlighter.applySyntaxSettings(enabled);
+  REQUIRE(underlinedAt(keywordAt));
+  const int plusAt = static_cast<int>(text.indexOf(QLatin1Char('+')));
+  const int minusAt = static_cast<int>(text.indexOf(QLatin1Char('-')));
+  REQUIRE_FALSE(underlinedAt(plusAt));
+  REQUIRE_FALSE(underlinedAt(minusAt));
+  requireColorAt(document, plusAt, QColor(29, 78, 216));
+  requireColorAt(document, minusAt, QColor(29, 78, 216));
+  REQUIRE_FALSE(underlinedAt(static_cast<int>(text.indexOf(QStringLiteral("коментар")))));
+
+  QTemporaryDir directory;
+  REQUIRE(directory.isValid());
+  const QString path = directory.filePath(QStringLiteral("highlight.ini"));
+  {
+    QSettings settings(path, QSettings::IniFormat);
+    REQUIRE_FALSE(loadSyntaxHighlightSettings(settings).keywordUnderline);
+    SyntaxHighlightSettings stored;
+    stored.keywordUnderline = true;
+    saveSyntaxHighlightSettings(settings, stored);
+    settings.sync();
+  }
+  {
+    QSettings settings(path, QSettings::IniFormat);
+    REQUIRE(loadSyntaxHighlightSettings(settings).keywordUnderline);
+  }
+
+  EditorSettingsDialog dialog(defaultEditorFont());
+  QCheckBox *underline = nullptr;
+  for (QCheckBox *candidate : dialog.findChildren<QCheckBox *>()) {
+    if (candidate->text() == QStringLiteral("Ключові слова підкреслено")) {
+      underline = candidate;
+    }
+  }
+  REQUIRE(underline != nullptr);
+  REQUIRE_FALSE(underline->isChecked());
+  REQUIRE_FALSE(dialog.selectedSyntax().keywordUnderline);
+  underline->setChecked(true);
+  REQUIRE(dialog.selectedSyntax().keywordUnderline);
+
+  const auto keywordSlice = [](const QString &html) {
+    qsizetype from = 0;
+    while (from >= 0) {
+      const qsizetype at = html.indexOf(QStringLiteral("font-weight:700"), from);
+      if (at < 0) {
+        return QString();
+      }
+      const QString slice = html.mid(at, 220);
+      if (slice.contains(QStringLiteral("#1d4ed8")) && slice.contains(QStringLiteral("якщо"))) {
+        return slice;
+      }
+      from = at + 1;
+    }
+    return QString();
+  };
+  LanguageHelp help;
+  const QString plain = keywordSlice(help.pageHtml());
+  REQUIRE(plain.contains(QStringLiteral("якщо")));
+  REQUIRE_FALSE(plain.contains(QStringLiteral("text-decoration")));
+  help.applyAppearance(WindowThemeSettings{}, enabled);
+  const QString marked = keywordSlice(help.pageHtml());
+  REQUIRE(marked.contains(QStringLiteral("text-decoration: underline")));
+}
+
 TEST_CASE("Latin highlighting is readable on a dark editor background", "[gui]") {
   qputenv("QT_QPA_PLATFORM", "offscreen");
   int argc = 1;

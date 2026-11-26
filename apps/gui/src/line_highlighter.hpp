@@ -17,6 +17,7 @@ public:
       : QSyntaxHighlighter(document) {
     keyword_.setForeground(QColor(29, 78, 216));
     keyword_.setFontWeight(QFont::Bold);
+    operator_ = keyword_;
     string_.setForeground(QColor(4, 120, 87));
     string_.setProperty(nonCodeFormatProperty, true);
     comment_.setForeground(QColor(107, 114, 128));
@@ -31,6 +32,9 @@ public:
     const QColor paper = background.isValid() ? background : QColor(Qt::white);
     keyword_.setForeground(readableOn(settings.keyword, paper));
     keyword_.setFontWeight(settings.keywordBold ? QFont::Bold : QFont::Normal);
+    keyword_.setFontUnderline(settings.keywordUnderline);
+    operator_ = keyword_;
+    operator_.setFontUnderline(false);
     string_.setForeground(readableOn(settings.string, paper));
     string_.setFontItalic(settings.stringItalic);
     comment_.setForeground(readableOn(settings.comment, paper));
@@ -160,7 +164,7 @@ protected:
         continue;
       }
       if (QStringLiteral("+-*/%<>=!").contains(character)) {
-        setFormat(index, 1, keyword_);
+        setFormat(index, 1, operator_);
         afterRead = false;
         noteValue();
         ++index;
@@ -193,6 +197,7 @@ private:
   };
 
   QTextCharFormat keyword_;
+  QTextCharFormat operator_;
   QTextCharFormat string_;
   QTextCharFormat comment_;
   QTextCharFormat number_;
