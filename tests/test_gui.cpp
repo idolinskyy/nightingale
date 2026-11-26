@@ -11,6 +11,7 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include <QApplication>
+#include <QClipboard>
 #include <QElapsedTimer>
 #include <QEventLoop>
 #include <QFile>
@@ -451,6 +452,12 @@ TEST_CASE("Language help opens a topic for the word under the cursor", "[gui]") 
   QApplication application(argc, argv);
   LanguageHelp help;
   REQUIRE(help.pageText().contains(QStringLiteral("2 ** 3 ** 2")));
+  REQUIRE(help.exampleCount() > 0);
+  REQUIRE(help.pageHtml().contains(QStringLiteral("color:#1d4ed8")));
+  REQUIRE(help.exampleSource(0).contains(QStringLiteral("якщо")));
+  REQUIRE_FALSE(help.exampleSource(0).contains(QStringLiteral("<span")));
+  help.copyExample(0);
+  REQUIRE(QGuiApplication::clipboard()->text() == help.exampleSource(0));
   REQUIRE(help.pageText().contains(QStringLiteral("Ctrl+Пробіл")));
   help.showTopic(QStringLiteral("нехай"));
   REQUIRE(help.currentTopic() == QStringLiteral("let"));

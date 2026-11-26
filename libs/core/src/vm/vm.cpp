@@ -2,6 +2,7 @@
 
 #include "internal/unicode.hpp"
 
+#include <algorithm>
 #include <charconv>
 #include <cmath>
 #include <ctime>
@@ -200,7 +201,12 @@ public:
     main.chunk = &program_.main;
     main.localInitialized.assign(main.chunk->localNames.size(), false);
     frames_.push_back(std::move(main));
-    while (result_.status == RunStatus::Ok && !frames_.empty()) {
+    drive(0);
+    return result_;
+  }
+
+  void drive(std::size_t floor) {
+    while (result_.status == RunStatus::Ok && frames_.size() > floor) {
       if (stop_ != nullptr && stop_->load(std::memory_order_relaxed)) {
         result_.status = RunStatus::Stopped;
         break;
@@ -223,7 +229,6 @@ public:
       const Chunk *chunk = frame.chunk;
       execute(instruction, *chunk);
     }
-    return result_;
   }
 
 private:
@@ -526,6 +531,30 @@ private:
     case Op::ListSet:
       listSet(instruction);
       break;
+    case Op::RecordSet:
+      recordSet(instruction, chunk);
+      break;
+    case Op::MakeShape:
+      makeRecord(instruction, chunk);
+      break;
+    case Op::CallMethod:
+      callMethod(instruction);
+      break;
+    case Op::ListFilter:
+    case Op::ListMap:
+    case Op::ListSort:
+    case Op::ListFind:
+    case Op::ListFindIndex:
+    case Op::ListIndexOf:
+    case Op::ListContains:
+    case Op::ListReverse:
+    case Op::ListConcat:
+    case Op::ListUnique:
+    case Op::ListFold:
+    case Op::ListEvery:
+    case Op::ListSome:
+      listOperation(instruction);
+      break;
     case Op::Call:
       call(instruction);
       break;
@@ -729,6 +758,9 @@ private:
     }
     for (std::size_t index = fields.size(); index-- > 0;) {
       record->values[index] = pop(instruction);
+    }
+    if (instruction.op == Op::MakeShape) {
+      record->shape = instruction.b;
     }
     Value value;
     value.kind = ValueKind::Record;
@@ -1207,6 +1239,444 @@ private:
       return;
     }
     fail(instruction, "Невідома вбудована дія.");
+  }
+
+  void recordSet(const Instruction &instruction, const Chunk &chunk) {
+    const Value record = pop(instruction);
+    Value value = pop(instruction);
+    if (record.kind != ValueKind::Record || !record.record) {
+      fail(instruction, "Очікувався запис.");
+      return;
+    }
+    if (instruction.a >= chunk.fieldReferences.size()) {
+      fail(instruction, "Внутрішня помилка виконання.");
+      return;
+    }
+    const FieldName &field = chunk.fieldReferences[instruction.a];
+    const auto index = findRecordField(*record.record, field);
+    if (!index) {
+      fail(instruction, "Невідоме поле «" + field.spelling + "».");
+      return;
+    }
+    if (*index == std::numeric_limits<std::size_t>::max()) {
+      fail(instruction, "Неоднозначне поле «" + field.spelling + "».");
+      return;
+    }
+    if (containsRecord(value, record.record)) {
+      fail(instruction, "Запис не може містити сам себе.");
+      return;
+    }
+    record.record->values[*index] = std::move(value);
+  }
+
+  [[nodiscard]] bool containsRecord(const Value &value,
+                                    const std::shared_ptr<Record> &target) const {
+    if (value.kind == ValueKind::Record && value.record) {
+      if (value.record == target) {
+        return true;
+      }
+      for (const Value &field : value.record->values) {
+        if (containsRecord(field, target)) {
+          return true;
+        }
+      }
+    }
+    if (value.kind == ValueKind::List && value.list) {
+      for (const Value &child : *value.list) {
+        if (containsRecord(child, target)) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  [[nodiscard]] static Value numberValue(double number) {
+    Value value;
+    value.kind = ValueKind::Number;
+    value.number = number;
+    return value;
+  }
+
+  [[nodiscard]] static Value boolValue(bool flag) {
+    Value value;
+    value.kind = ValueKind::Bool;
+    value.flag = flag;
+    return value;
+  }
+
+  [[nodiscard]] static Value listValue(std::vector<Value> items) {
+    Value value;
+    value.kind = ValueKind::List;
+    value.list = std::make_shared<std::vector<Value>>(std::move(items));
+    return value;
+  }
+
+  [[nodiscard]] std::optional<std::size_t> findMethod(const RecordShape &shape,
+                                                      const FieldName &want) const {
+    int best = 0;
+    std::size_t method = 0;
+    int count = 0;
+    for (std::size_t index = 0; index < shape.methods.size(); ++index) {
+      const FieldName &have = shape.methods[index].field;
+      int rank = 0;
+      if (want.exact != noFieldId && want.exact == have.exact) {
+        rank = 3;
+      } else if (want.key != noFieldId && want.key == have.key) {
+        rank = 2;
+      } else {
+        for (const std::uint32_t stem : want.stems) {
+          if (std::find(have.stems.begin(), have.stems.end(), stem) != have.stems.end()) {
+            rank = 1;
+            break;
+          }
+        }
+      }
+      if (rank > best) {
+        best = rank;
+        method = index;
+        count = 1;
+      } else if (rank == best && rank > 0) {
+        ++count;
+      }
+    }
+    if (best == 0) {
+      return std::nullopt;
+    }
+    if (count > 1) {
+      return std::numeric_limits<std::size_t>::max();
+    }
+    return method;
+  }
+
+  void callMethod(const Instruction &instruction) {
+    if (instruction.a >= program_.methodNames.size() || stack_.size() < instruction.b + 1) {
+      fail(instruction, "Внутрішня помилка виконання.");
+      return;
+    }
+    const FieldName &want = program_.methodNames[instruction.a];
+    const Value receiver = pop(instruction);
+    std::vector<Value> args(instruction.b);
+    for (std::uint32_t index = instruction.b; index-- > 0;) {
+      args[index] = pop(instruction);
+    }
+    if (receiver.kind != ValueKind::Record || !receiver.record) {
+      fail(instruction, "Очікувався запис.");
+      return;
+    }
+    if (receiver.record->shape == kNoShape || receiver.record->shape >= program_.shapes.size()) {
+      fail(instruction, "У цього запису немає дії «" + want.spelling + "».");
+      return;
+    }
+    const RecordShape &shape = program_.shapes[receiver.record->shape];
+    const auto method = findMethod(shape, want);
+    if (!method) {
+      fail(instruction, "У цього запису немає дії «" + want.spelling + "».");
+      return;
+    }
+    if (*method == std::numeric_limits<std::size_t>::max()) {
+      fail(instruction, "Неоднозначна дія «" + want.spelling + "».");
+      return;
+    }
+    const MethodRef &reference = shape.methods[*method];
+    if (reference.function >= program_.functions.size()) {
+      fail(instruction, "Внутрішня помилка виконання.");
+      return;
+    }
+    const CompiledFunction &function = program_.functions[reference.function];
+    if (static_cast<std::uint32_t>(function.arity) != instruction.b) {
+      fail(instruction, "Дія «" + function.name + "» отримала хибну кількість аргументів.");
+      return;
+    }
+    if (frames_.size() >= 256) {
+      fail(instruction, "Забагато вкладених викликів.");
+      return;
+    }
+    Frame frame;
+    frame.chunk = &function.chunk;
+    frame.name = function.name;
+    frame.callLine = instruction.line;
+    frame.locals.assign(function.localCount, Value{});
+    frame.localInitialized.assign(function.localCount, false);
+    if (!frame.locals.empty()) {
+      frame.locals[0] = receiver;
+      frame.localInitialized[0] = true;
+    }
+    for (std::uint32_t index = 0; index < args.size() && index + 1 < frame.locals.size(); ++index) {
+      frame.locals[index + 1] = std::move(args[index]);
+      frame.localInitialized[index + 1] = true;
+    }
+    frames_.push_back(std::move(frame));
+  }
+
+  [[nodiscard]] std::optional<Value> invoke(std::uint32_t function, std::vector<Value> args,
+                                            const Instruction &instruction) {
+    if (function >= program_.functions.size()) {
+      fail(instruction, "Внутрішня помилка виконання.");
+      return std::nullopt;
+    }
+    const CompiledFunction &target = program_.functions[function];
+    if (static_cast<std::uint32_t>(target.arity) != args.size()) {
+      fail(instruction, "Дія «" + target.name + "» отримала хибну кількість аргументів.");
+      return std::nullopt;
+    }
+    if (frames_.size() >= 256) {
+      fail(instruction, "Забагато вкладених викликів.");
+      return std::nullopt;
+    }
+    Frame frame;
+    frame.chunk = &target.chunk;
+    frame.name = target.name;
+    frame.callLine = instruction.line;
+    frame.locals.assign(target.localCount, Value{});
+    frame.localInitialized.assign(target.localCount, false);
+    for (std::size_t index = 0; index < args.size() && index < frame.locals.size(); ++index) {
+      frame.locals[index] = std::move(args[index]);
+      frame.localInitialized[index] = true;
+    }
+    const std::size_t depth = frames_.size();
+    frames_.push_back(std::move(frame));
+    drive(depth);
+    if (result_.status != RunStatus::Ok) {
+      return std::nullopt;
+    }
+    if (stack_.empty()) {
+      return Value{};
+    }
+    Value result = std::move(stack_.back());
+    stack_.pop_back();
+    return result;
+  }
+
+  [[nodiscard]] std::optional<Value> invokeNative(std::uint32_t id, std::vector<Value> args,
+                                                  const Instruction &instruction) {
+    Instruction native = instruction;
+    native.op = Op::CallNative;
+    native.a = id;
+    native.b = static_cast<std::uint32_t>(args.size());
+    for (Value &argument : args) {
+      push(std::move(argument));
+    }
+    callNative(native);
+    if (result_.status != RunStatus::Ok) {
+      return std::nullopt;
+    }
+    if (stack_.empty()) {
+      return Value{};
+    }
+    Value result = std::move(stack_.back());
+    stack_.pop_back();
+    return result;
+  }
+
+  [[nodiscard]] std::optional<Value> callBack(const Instruction &instruction,
+                                              std::vector<Value> args) {
+    const bool native = (instruction.b & kCallbackNative) != 0;
+    const auto arity = instruction.b & kCallbackArityMask;
+    if (args.size() != arity) {
+      fail(instruction, "Внутрішня помилка виконання.");
+      return std::nullopt;
+    }
+    if (native) {
+      return invokeNative(instruction.a, std::move(args), instruction);
+    }
+    return invoke(instruction.a, std::move(args), instruction);
+  }
+
+  [[nodiscard]] bool requireList(const Instruction &instruction, Value &list) {
+    if (list.kind == ValueKind::List && list.list) {
+      return true;
+    }
+    fail(instruction, "Очікувався список.");
+    return false;
+  }
+
+  [[nodiscard]] std::optional<bool> requireFlag(const Instruction &instruction, const Value &value,
+                                                const std::string &message) {
+    if (value.kind != ValueKind::Bool) {
+      fail(instruction, message);
+      return std::nullopt;
+    }
+    return value.flag;
+  }
+
+  void listOperation(const Instruction &instruction) {
+    if (instruction.op == Op::ListConcat) {
+      Value right = pop(instruction);
+      Value left = pop(instruction);
+      if (!requireList(instruction, left) || !requireList(instruction, right)) {
+        return;
+      }
+      std::vector<Value> items = *left.list;
+      items.insert(items.end(), right.list->begin(), right.list->end());
+      push(listValue(std::move(items)));
+      return;
+    }
+    if (instruction.op == Op::ListIndexOf || instruction.op == Op::ListContains) {
+      Value list = pop(instruction);
+      Value value = pop(instruction);
+      if (!requireList(instruction, list)) {
+        return;
+      }
+      std::size_t found = list.list->size();
+      for (std::size_t index = 0; index < list.list->size(); ++index) {
+        if (sameValue((*list.list)[index], value)) {
+          found = index;
+          break;
+        }
+      }
+      if (instruction.op == Op::ListContains) {
+        push(boolValue(found != list.list->size()));
+        return;
+      }
+      if (found == list.list->size()) {
+        push(Value{});
+        return;
+      }
+      push(numberValue(static_cast<double>(found + 1)));
+      return;
+    }
+    const bool hasStart = instruction.op == Op::ListFold && (instruction.b & kCallbackStart) != 0;
+    Value list = pop(instruction);
+    Value start;
+    if (hasStart) {
+      start = pop(instruction);
+    }
+    if (!requireList(instruction, list)) {
+      return;
+    }
+    const auto &items = *list.list;
+    const auto arity = instruction.b & kCallbackArityMask;
+    if (instruction.op == Op::ListReverse) {
+      std::vector<Value> copy(items.rbegin(), items.rend());
+      push(listValue(std::move(copy)));
+      return;
+    }
+    if (instruction.op == Op::ListUnique) {
+      std::vector<Value> copy;
+      for (const Value &item : items) {
+        bool seen = false;
+        for (const Value &kept : copy) {
+          if (sameValue(kept, item)) {
+            seen = true;
+            break;
+          }
+        }
+        if (!seen) {
+          copy.push_back(item);
+        }
+      }
+      push(listValue(std::move(copy)));
+      return;
+    }
+    if (instruction.op == Op::ListFold) {
+      if (!hasStart && items.empty()) {
+        fail(instruction, "Скласти порожній список можна лише з початковим значенням.");
+        return;
+      }
+      Value accumulator = hasStart ? start : items.front();
+      const std::size_t begin = hasStart ? 0 : 1;
+      for (std::size_t index = begin; index < items.size(); ++index) {
+        std::vector<Value> args{accumulator, items[index]};
+        if (arity == 3) {
+          args.push_back(numberValue(static_cast<double>(index + 1)));
+        }
+        auto result = callBack(instruction, std::move(args));
+        if (!result) {
+          return;
+        }
+        accumulator = std::move(*result);
+      }
+      push(std::move(accumulator));
+      return;
+    }
+    if (instruction.op == Op::ListSort) {
+      std::vector<Value> copy = items;
+      for (std::size_t index = 1; index < copy.size(); ++index) {
+        Value current = copy[index];
+        std::size_t hole = index;
+        while (hole > 0) {
+          auto result = callBack(instruction, {current, copy[hole - 1]});
+          if (!result) {
+            return;
+          }
+          const auto precedes =
+            requireFlag(instruction, *result, "Дія впорядкування має повернути так або ні.");
+          if (!precedes) {
+            return;
+          }
+          if (!*precedes) {
+            break;
+          }
+          copy[hole] = copy[hole - 1];
+          --hole;
+        }
+        copy[hole] = std::move(current);
+      }
+      push(listValue(std::move(copy)));
+      return;
+    }
+    std::vector<Value> produced;
+    for (std::size_t index = 0; index < items.size(); ++index) {
+      std::vector<Value> args{items[index]};
+      if (arity == 2) {
+        args.push_back(numberValue(static_cast<double>(index + 1)));
+      }
+      auto result = callBack(instruction, std::move(args));
+      if (!result) {
+        return;
+      }
+      if (instruction.op == Op::ListMap) {
+        produced.push_back(std::move(*result));
+        continue;
+      }
+      const char *message = instruction.op == Op::ListFilter
+                              ? "Дія відбору має повернути так або ні."
+                              : "Дія перевірки має повернути так або ні.";
+      const auto flag = requireFlag(instruction, *result, message);
+      if (!flag) {
+        return;
+      }
+      if (instruction.op == Op::ListFilter) {
+        if (*flag) {
+          produced.push_back(items[index]);
+        }
+        continue;
+      }
+      if (instruction.op == Op::ListFind && *flag) {
+        push(items[index]);
+        return;
+      }
+      if (instruction.op == Op::ListFindIndex && *flag) {
+        push(numberValue(static_cast<double>(index + 1)));
+        return;
+      }
+      if (instruction.op == Op::ListSome && *flag) {
+        push(boolValue(true));
+        return;
+      }
+      if (instruction.op == Op::ListEvery && !*flag) {
+        push(boolValue(false));
+        return;
+      }
+    }
+    if (instruction.op == Op::ListFilter || instruction.op == Op::ListMap) {
+      push(listValue(std::move(produced)));
+      return;
+    }
+    if (instruction.op == Op::ListFind || instruction.op == Op::ListFindIndex) {
+      push(Value{});
+      return;
+    }
+    if (instruction.op == Op::ListEvery) {
+      push(boolValue(true));
+      return;
+    }
+    if (instruction.op == Op::ListSome) {
+      push(boolValue(false));
+      return;
+    }
+    fail(instruction, "Внутрішня помилка виконання.");
   }
 
   void returnFrom(const Instruction &instruction) {

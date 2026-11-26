@@ -75,6 +75,38 @@ namespace {
     return "HALT";
   case Op::ListSet:
     return "LIST_SET";
+  case Op::RecordSet:
+    return "RECORD_SET";
+  case Op::MakeShape:
+    return "MAKE_SHAPE";
+  case Op::CallMethod:
+    return "CALL_METHOD";
+  case Op::ListFilter:
+    return "LIST_FILTER";
+  case Op::ListMap:
+    return "LIST_MAP";
+  case Op::ListSort:
+    return "LIST_SORT";
+  case Op::ListFind:
+    return "LIST_FIND";
+  case Op::ListFindIndex:
+    return "LIST_FIND_INDEX";
+  case Op::ListIndexOf:
+    return "LIST_INDEX";
+  case Op::ListContains:
+    return "LIST_CONTAINS";
+  case Op::ListReverse:
+    return "LIST_REVERSE";
+  case Op::ListConcat:
+    return "LIST_CONCAT";
+  case Op::ListUnique:
+    return "LIST_UNIQUE";
+  case Op::ListFold:
+    return "LIST_FOLD";
+  case Op::ListEvery:
+    return "LIST_EVERY";
+  case Op::ListSome:
+    return "LIST_SOME";
   }
   return "OP";
 }

@@ -57,6 +57,8 @@ private:
   bool allowIncomplete_ = false;
   bool incomplete_ = false;
   bool panic_ = false;
+  bool methodReceiver_ = false;
+  bool allowMethod_ = true;
   int actionScope_ = -1;
   std::vector<int> symbolOwners_;
   ParseResult result_;
@@ -140,6 +142,45 @@ private:
   }
 
   [[nodiscard]] bool startsExpression() const { return startsExpression(peek().kind); }
+
+  [[nodiscard]] bool isInWord() const {
+    return check(TokenKind::Identifier) &&
+           (lowerUtf8(peek().text) == "у" || lowerUtf8(peek().text) == "в");
+  }
+
+  [[nodiscard]] bool isActionWord() const {
+    if (check(TokenKind::Action)) {
+      return true;
+    }
+    if (!check(TokenKind::Identifier)) {
+      return false;
+    }
+    const std::string folded = lowerUtf8(peek().text);
+    if (folded == "дія" || folded == "дію" || folded == "дії" || folded == "дією") {
+      return true;
+    }
+    return nounKey(peek().text) == nounKey("дія");
+  }
+
+  [[nodiscard]] bool looksLikeRecordBody() const {
+    if (!check(TokenKind::With) || current_ + 2 >= tokens_.size()) {
+      return false;
+    }
+    const Token &field = tokens_[current_ + 1];
+    if (field.kind == TokenKind::LeftParen && current_ + 4 < tokens_.size() &&
+        isNameKind(tokens_[current_ + 2].kind) &&
+        tokens_[current_ + 3].kind == TokenKind::RightParen &&
+        startsExpression(tokens_[current_ + 4].kind)) {
+      return true;
+    }
+    if (field.kind == TokenKind::Identifier && startsExpression(tokens_[current_ + 2].kind)) {
+      const std::string fieldName = lowerUtf8(field.text);
+      return nounKey(fieldName) != lengthKey() && nounKey(fieldName) != nounKey("поле") &&
+             fieldName != "кількість" && fieldName != "текст" && fieldName != "число" &&
+             fieldName != "літера" && fieldName != "порожній";
+    }
+    return false;
+  }
 
   void synchronize() {
     panic_ = false;
@@ -245,6 +286,10 @@ private:
     if (check(TokenKind::Action)) {
       return parseAction();
     }
+    if (isName() && lowerUtf8(peek().text) == "запис" && isNameKind(next().kind) &&
+        current_ + 2 < tokens_.size() && lowerUtf8(tokens_[current_ + 2].text) == "має") {
+      return parseTemplate();
+    }
     if (!startsExpression()) {
       errorAt(peek(), "Очікувалося речення, а є " + tokenName(peek().kind) + ".");
       return nullptr;
@@ -266,7 +311,10 @@ private:
     statement->kind = StmtKind::ListSet;
     statement->line = start.line;
     statement->column = start.column;
+    const bool outerMethod = allowMethod_;
+    allowMethod_ = false;
     statement->expr = parseExpression();
+    allowMethod_ = outerMethod;
     if (!check(TokenKind::Identifier) ||
         (lowerUtf8(peek().text) != "у" && lowerUtf8(peek().text) != "в")) {
       errorAt(peek(), "Очікувалося «у» перед списком.");
@@ -280,10 +328,70 @@ private:
     return statement;
   }
 
+  StmtPtr parseRecordSet(const Token &start) {
+    advance();
+    auto statement = std::make_unique<Stmt>();
+    statement->kind = StmtKind::RecordSet;
+    statement->line = start.line;
+    statement->column = start.column;
+    if (!isName()) {
+      errorAt(peek(), "Очікувалося ім'я поля.");
+      return statement;
+    }
+    statement->name = advance().text;
+    if (!isInWord()) {
+      errorAt(peek(), "Очікувалося «у» перед записом.");
+    } else {
+      advance();
+    }
+    statement->expr2 = parseExpression();
+    expect(TokenKind::Is);
+    statement->expr = parseExpression();
+    expect(TokenKind::Period);
+    return statement;
+  }
+
+  StmtPtr parseTemplate() {
+    const Token start = advance();
+    if (!isName()) {
+      errorAt(peek(), "Очікувалося ім'я запису.");
+      return nullptr;
+    }
+    const Token name = advance();
+    const std::size_t symbolIndex = result_.symbols.size();
+    recordSymbol(name, SymbolKind::Record);
+    if (!isName() || lowerUtf8(peek().text) != "має") {
+      errorAt(peek(), "Очікувалося «має».");
+    } else {
+      advance();
+    }
+    auto statement = std::make_unique<Stmt>();
+    statement->kind = StmtKind::Template;
+    statement->line = start.line;
+    statement->column = start.column;
+    statement->name = name.text;
+    while (!check(TokenKind::End) && !check(TokenKind::EndBlock) && !panic_) {
+      if (!check(TokenKind::Action)) {
+        errorAt(peek(), "У шаблоні запису очікується дія.");
+        break;
+      }
+      if (StmtPtr method = parseAction()) {
+        result_.symbols[symbolIndex].members.push_back(method->name);
+        statement->thenBody.push_back(std::move(method));
+      }
+    }
+    expect(TokenKind::EndBlock);
+    expect(TokenKind::Period);
+    return statement;
+  }
+
   StmtPtr parseLet() {
     const Token start = advance();
     if (check(TokenKind::Element) && next().kind != TokenKind::Is) {
       return parseListSet(start);
+    }
+    if (isName() && nounKey(peek().text) == nounKey("поле") && next().kind != TokenKind::Is) {
+      return parseRecordSet(start);
     }
     if (!isName()) {
       errorAt(peek(), "Очікувалося ім'я.");
@@ -540,8 +648,14 @@ private:
 
   ExprPtr parsePrimary() {
     if (check(TokenKind::LeftParen)) {
+      const bool outerReceiver = methodReceiver_;
+      const bool outerMethod = allowMethod_;
+      methodReceiver_ = false;
+      allowMethod_ = true;
       advance();
       ExprPtr grouped = parseExpression();
+      methodReceiver_ = outerReceiver;
+      allowMethod_ = outerMethod;
       expect(TokenKind::RightParen);
       return grouped;
     }
@@ -554,7 +668,10 @@ private:
         return makeExpr(ExprKind::Name, start);
       }
       auto element = makeExpr(ExprKind::Element, start);
+      const bool outerMethod = allowMethod_;
+      allowMethod_ = false;
       element->kids.push_back(parseExpression());
+      allowMethod_ = outerMethod;
       if (!check(TokenKind::Identifier) ||
           (lowerUtf8(peek().text) != "у" && lowerUtf8(peek().text) != "в")) {
         errorAt(peek(), "Очікувалося «у» перед списком.");
@@ -625,25 +742,26 @@ private:
         field->kids.push_back(parsePrecedence(static_cast<Prec>(precValue(Prec::Product) + 1)));
         return field;
       }
-      if (folded == "запис" && check(TokenKind::With) && current_ + 2 < tokens_.size()) {
-        const Token &field = tokens_[current_ + 1];
-        if (field.kind == TokenKind::LeftParen && current_ + 4 < tokens_.size() &&
-            isNameKind(tokens_[current_ + 2].kind) &&
-            tokens_[current_ + 3].kind == TokenKind::RightParen &&
-            startsExpression(tokens_[current_ + 4].kind)) {
-          return parseRecord(name);
+      if (looksLikeRecordBody()) {
+        ExprPtr record = parseRecord(name);
+        if (folded != "запис" && record) {
+          record->kind = ExprKind::Shape;
+          record->text = name.text;
         }
-        if (field.kind == TokenKind::Identifier && startsExpression(tokens_[current_ + 2].kind)) {
-          const std::string fieldName = lowerUtf8(field.text);
-          if (nounKey(fieldName) != lengthKey() && nounKey(fieldName) != nounKey("поле") &&
-              fieldName != "кількість" && fieldName != "текст" && fieldName != "число" &&
-              fieldName != "літера" && fieldName != "порожній") {
-            return parseRecord(name);
-          }
-        }
+        return record;
+      }
+      if (ExprPtr listed = parseListOperation(name)) {
+        return listed;
       }
       if (check(TokenKind::With)) {
+        if (methodReceiver_) {
+          return makeExpr(ExprKind::Name, name);
+        }
         return parseCall(name);
+      }
+      if (allowMethod_ && isInWord() && current_ + 1 < tokens_.size() &&
+          startsExpression(tokens_[current_ + 1].kind)) {
+        return parseMethod(name);
       }
       if (folded == "запис") {
         auto record = makeExpr(ExprKind::Record, name);
@@ -652,7 +770,10 @@ private:
       }
       if (folded == "літера" && startsExpression()) {
         auto character = makeExpr(ExprKind::Character, name);
+        const bool outerMethod = allowMethod_;
+        allowMethod_ = false;
         character->kids.push_back(parseExpression());
+        allowMethod_ = outerMethod;
         if (!check(TokenKind::Identifier) ||
             (lowerUtf8(peek().text) != "у" && lowerUtf8(peek().text) != "в")) {
           errorAt(peek(), "Очікувалося «у» перед текстом.");
@@ -699,6 +820,150 @@ private:
       list->kids.push_back(parseExpression());
     }
     return list;
+  }
+
+  void expectActionWord() {
+    if (!isActionWord()) {
+      errorAt(peek(), "Очікувалося «дією».");
+      return;
+    }
+    advance();
+  }
+
+  [[nodiscard]] std::string takeActionName() {
+    expectActionWord();
+    if (!isName()) {
+      errorAt(peek(), "Очікувалося ім'я дії.");
+      return {};
+    }
+    return advance().text;
+  }
+
+  void expectInWord() {
+    if (!isInWord()) {
+      errorAt(peek(), "Очікувалося «у».");
+      return;
+    }
+    advance();
+  }
+
+  ExprPtr parseListOperation(const Token &name) {
+    const std::string folded = lowerUtf8(name.text);
+    const bool filter = folded == "відібрати";
+    const bool sort = folded == "впорядкувати";
+    const bool map = folded == "перетворити";
+    const bool reverse = folded == "обернути";
+    const bool concat = folded == "з'єднати" || folded == "з’єднати";
+    const bool unique = folded == "унікальні";
+    const bool fold = folded == "скласти";
+    const bool every = folded == "усі";
+    const bool some = folded == "якесь";
+    const bool find = folded == "знайти";
+    const bool index = folded == "номер";
+    const bool contains = folded == "містить";
+    if (!filter && !sort && !map && !reverse && !concat && !unique && !fold && !every && !some &&
+        !find && !index && !contains) {
+      return nullptr;
+    }
+    if ((index || contains) && isInWord()) {
+      return nullptr;
+    }
+    if (check(TokenKind::With) || (!startsExpression() && !find && !index && !contains)) {
+      return nullptr;
+    }
+    if ((find || index || contains) && !startsExpression() && !isActionWord()) {
+      return nullptr;
+    }
+    auto expr = makeExpr(ExprKind::ListOp, name);
+    if (filter) {
+      expr->text = "відібрати";
+    } else if (sort) {
+      expr->text = "впорядкувати";
+    } else if (map) {
+      expr->text = "перетворити";
+    } else if (reverse) {
+      expr->text = "обернути";
+    } else if (concat) {
+      expr->text = "з'єднати";
+    } else if (unique) {
+      expr->text = "унікальні";
+    } else if (fold) {
+      expr->text = "скласти";
+    } else if (every) {
+      expr->text = "усі";
+    } else if (some) {
+      expr->text = "якесь";
+    } else if (find) {
+      expr->text = "знайти";
+    } else if (contains) {
+      expr->text = "містить";
+    } else {
+      expr->text = "номер";
+    }
+    if (find || (index && isActionWord())) {
+      if (index) {
+        expr->text = "номер-дії";
+      }
+      expr->fields.push_back(takeActionName());
+      expectInWord();
+      expr->kids.push_back(parseExpression());
+      return expr;
+    }
+    if (index || contains) {
+      expr->kids.push_back(parseExpression());
+      expectInWord();
+      expr->kids.push_back(parseExpression());
+      return expr;
+    }
+    expr->kids.push_back(parseExpression());
+    if (concat) {
+      if (!check(TokenKind::AndAlso)) {
+        errorAt(peek(), "Очікувалося «та».");
+      } else {
+        advance();
+      }
+      expr->kids.push_back(parseExpression());
+      return expr;
+    }
+    if (filter || sort || map || fold || every || some) {
+      expr->fields.push_back(takeActionName());
+    }
+    if (fold && check(TokenKind::From)) {
+      advance();
+      expr->flag = true;
+      expr->kids.push_back(parseExpression());
+    }
+    return expr;
+  }
+
+  ExprPtr parseMethod(const Token &name) {
+    auto method = makeExpr(ExprKind::Method, name);
+    method->text = name.text;
+    advance();
+    methodReceiver_ = true;
+    method->kids.push_back(parsePrecedence(static_cast<Prec>(precValue(Prec::Product) + 1)));
+    methodReceiver_ = false;
+    method->fields.push_back({});
+    if (!check(TokenKind::With)) {
+      return method;
+    }
+    advance();
+    if (!startsExpression()) {
+      errorAt(peek(), "Очікувався аргумент дії «" + name.text + "».");
+      return method;
+    }
+    bool named = false;
+    bool positional = false;
+    parseCallArgument(*method, named, positional);
+    while (check(TokenKind::Comma) || check(TokenKind::AndAlso)) {
+      advance();
+      if (!startsExpression()) {
+        errorAt(peek(), "Очікувався аргумент дії «" + name.text + "».");
+        break;
+      }
+      parseCallArgument(*method, named, positional);
+    }
+    return method;
   }
 
   ExprPtr parseRecord(const Token &start) {
@@ -877,6 +1142,17 @@ void dumpStmt(const Stmt &statement, std::string &out, int indent) {
       dumpExpr(arg.get(), out, indent + 2);
     }
     break;
+  case StmtKind::RecordSet:
+    out += "нехай поле " + statement.name + "\n";
+    dumpExpr(statement.expr.get(), out, indent + 2);
+    dumpExpr(statement.expr2.get(), out, indent + 2);
+    break;
+  case StmtKind::Template:
+    out += "запис " + statement.name + "\n";
+    for (const auto &child : statement.thenBody) {
+      dumpStmt(*child, out, indent + 2);
+    }
+    break;
   case StmtKind::If:
     out += "якщо\n";
     dumpExpr(statement.expr.get(), out, indent + 2);
@@ -1038,6 +1314,24 @@ void dumpExpr(const Expr *expr, std::string &out, int indent) {
   case ExprKind::Field:
     out += "поле " + expr->text + "\n";
     dumpExpr(expr->kids.empty() ? nullptr : expr->kids.front().get(), out, indent + 2);
+    break;
+  case ExprKind::Shape:
+    out += "шаблон " + expr->text + "\n";
+    for (const auto &kid : expr->kids) {
+      dumpExpr(kid.get(), out, indent + 2);
+    }
+    break;
+  case ExprKind::Method:
+    out += "дія запису " + expr->text + "\n";
+    for (const auto &kid : expr->kids) {
+      dumpExpr(kid.get(), out, indent + 2);
+    }
+    break;
+  case ExprKind::ListOp:
+    out += "список " + expr->text + "\n";
+    for (const auto &kid : expr->kids) {
+      dumpExpr(kid.get(), out, indent + 2);
+    }
     break;
   }
 }

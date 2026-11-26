@@ -63,6 +63,7 @@ add_subdirectory(libs/core)
 
 if(BUILD_APPS)
     add_subdirectory(apps/cli)
+    add_subdirectory(apps/lsp)
 endif()
 
 if(BUILD_GUI)

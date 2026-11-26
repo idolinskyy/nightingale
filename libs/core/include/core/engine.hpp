@@ -98,6 +98,7 @@ public:
 
 inline constexpr std::uint32_t kBytecodeVersion = 1;
 inline constexpr std::uint32_t kBytecodeCompressedVersion = 2;
+inline constexpr std::uint32_t kBytecodeShapeVersion = 3;
 inline constexpr std::string_view kBytecodeMagic = "SLVB";
 
 [[nodiscard]] inline bool isBytecode(std::string_view bytes) {

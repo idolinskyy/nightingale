@@ -21,7 +21,13 @@ endif()
 add_executable(unit_tests
     test_lexer.cpp
     test_parser.cpp
-    test_vm.cpp)
+    test_vm.cpp
+    test_lsp.cpp)
+
+if(TARGET lsp_app)
+    target_compile_definitions(unit_tests PRIVATE NIGHTINGALE_LSP_PATH="$<TARGET_FILE:lsp_app>")
+    add_dependencies(unit_tests lsp_app)
+endif()
 
 target_compile_definitions(unit_tests PRIVATE
     NIGHTINGALE_EXAMPLE_PATH="${PROJECT_SOURCE_DIR}/examples/можливості.слв"
@@ -45,3 +51,8 @@ endif()
 
 include(Catch)
 catch_discover_tests(unit_tests)
+
+if(BUILD_GUI AND UNIX AND NOT APPLE)
+    add_test(NAME linux-qt-bundle
+             COMMAND /bin/sh "${CMAKE_SOURCE_DIR}/packaging/linux/bundle-test.sh" "${CMAKE_BINARY_DIR}")
+endif()

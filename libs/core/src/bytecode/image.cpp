@@ -178,7 +178,7 @@ public:
   Instruction instruction() {
     Instruction value;
     const std::uint8_t op = u8();
-    if (!failed_ && op > static_cast<std::uint8_t>(Op::ListSet)) {
+    if (!failed_ && op > static_cast<std::uint8_t>(Op::ListSome)) {
       fail("Файл байткоду пошкоджено.");
     }
     value.op = static_cast<Op>(op);
@@ -262,7 +262,7 @@ private:
 
 } // namespace
 
-BytecodeImage readProgram(Reader &reader) {
+BytecodeImage readProgram(Reader &reader, bool expectEnd) {
   BytecodeImage image;
   image.program.main = reader.chunk();
   const std::uint32_t functions = reader.count();
@@ -292,13 +292,38 @@ BytecodeImage readProgram(Reader &reader) {
   for (std::uint32_t index = 0; index < files; ++index) {
     image.program.files.push_back(reader.text());
   }
-  if (!reader.ok() || !reader.finished()) {
+  if (!reader.ok() || (expectEnd && !reader.finished())) {
     image.message = reader.ok() ? "Файл байткоду пошкоджено." : reader.message();
     image.program = {};
     return image;
   }
   image.ok = true;
   return image;
+}
+
+void readShapes(Reader &reader, CompiledProgram &program) {
+  const std::uint32_t names = reader.count();
+  program.methodNames.reserve(names);
+  for (std::uint32_t index = 0; index < names; ++index) {
+    program.methodNames.push_back(reader.field());
+  }
+  const std::uint32_t shapes = reader.count();
+  program.shapes.reserve(shapes);
+  for (std::uint32_t index = 0; index < shapes; ++index) {
+    RecordShape shape;
+    shape.name = reader.text();
+    shape.key = reader.text();
+    const std::uint32_t methods = reader.count();
+    shape.methods.reserve(methods);
+    for (std::uint32_t method = 0; method < methods; ++method) {
+      MethodRef reference;
+      reference.name = reader.text();
+      reference.field = reader.field();
+      reference.function = reader.u32();
+      shape.methods.push_back(std::move(reference));
+    }
+    program.shapes.push_back(std::move(shape));
+  }
 }
 
 [[nodiscard]] std::string compressPayload(std::string_view payload) {
@@ -395,12 +420,32 @@ std::string encodePayload(const CompiledProgram &program) {
 }
 
 std::string encodeBytecode(const CompiledProgram &program) {
-  const std::string payload = encodePayload(program);
-  const std::string compressed = compressPayload(payload);
   Writer writer;
   for (const char byte : kBytecodeMagic) {
     writer.u8(static_cast<std::uint8_t>(byte));
   }
+  if (!program.shapes.empty()) {
+    writer.u32(kBytecodeShapeVersion);
+    writer.raw(encodePayload(program));
+    writer.u32(static_cast<std::uint32_t>(program.methodNames.size()));
+    for (const FieldName &name : program.methodNames) {
+      writer.field(name);
+    }
+    writer.u32(static_cast<std::uint32_t>(program.shapes.size()));
+    for (const RecordShape &shape : program.shapes) {
+      writer.text(shape.name);
+      writer.text(shape.key);
+      writer.u32(static_cast<std::uint32_t>(shape.methods.size()));
+      for (const MethodRef &method : shape.methods) {
+        writer.text(method.name);
+        writer.field(method.field);
+        writer.u32(method.function);
+      }
+    }
+    return writer.take();
+  }
+  const std::string payload = encodePayload(program);
+  const std::string compressed = compressPayload(payload);
   if (!compressed.empty() && compressed.size() + sizeof(std::uint32_t) < payload.size()) {
     writer.u32(kBytecodeCompressedVersion);
     writer.u32(static_cast<std::uint32_t>(payload.size()));
@@ -435,16 +480,31 @@ BytecodeImage decodeBytecode(std::string_view bytes) {
       return image;
     }
     Reader reader(payload);
-    return readProgram(reader);
+    return readProgram(reader, true);
+  }
+  if (version == kBytecodeShapeVersion) {
+    Reader reader(bytes.substr(8));
+    BytecodeImage shaped = readProgram(reader, false);
+    if (!shaped.ok) {
+      return shaped;
+    }
+    readShapes(reader, shaped.program);
+    if (!reader.ok() || !reader.finished()) {
+      shaped.ok = false;
+      shaped.program = {};
+      shaped.message = reader.ok() ? "Файл байткоду пошкоджено." : reader.message();
+    }
+    return shaped;
   }
   if (version != kBytecodeVersion) {
     image.message = "Цей файл зібрано версією байткоду " + std::to_string(version) +
-                    ", а програма читає версії " + std::to_string(kBytecodeVersion) + " і " +
-                    std::to_string(kBytecodeCompressedVersion) + ".";
+                    ", а програма читає версії " + std::to_string(kBytecodeVersion) + ", " +
+                    std::to_string(kBytecodeCompressedVersion) + " і " +
+                    std::to_string(kBytecodeShapeVersion) + ".";
     return image;
   }
   Reader reader(bytes.substr(8));
-  return readProgram(reader);
+  return readProgram(reader, true);
 }
 
 } // namespace ngl::core

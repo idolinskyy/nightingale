@@ -202,8 +202,13 @@ public:
       includeStack_.push_back(currentOrigin_);
     }
     for (const auto &statement : ast.statements) {
-      if (statement && statement->kind == StmtKind::Func) {
+      if (!statement) {
+        continue;
+      }
+      if (statement->kind == StmtKind::Func) {
         hoist(*statement);
+      } else if (statement->kind == StmtKind::Template) {
+        hoistTemplate(*statement);
       }
     }
     for (const auto &statement : ast.statements) {
@@ -618,6 +623,9 @@ private:
     int functionFuzzyCount = 0;
     for (std::size_t index = 0; index < program_.functions.size(); ++index) {
       const CompiledFunction &function = program_.functions[index];
+      if (!function.key.empty() && function.key.front() == '$') {
+        continue;
+      }
       if (matchesExact(function.name)) {
         functionExact = static_cast<int>(index);
       } else if (matchesKey(function.name)) {
@@ -941,8 +949,13 @@ private:
     currentFileId_ = static_cast<std::uint32_t>(program_.files.size() - 1);
     includeStack_.push_back(path);
     for (const auto &nested : parsed.program.statements) {
-      if (nested && nested->kind == StmtKind::Func) {
+      if (!nested) {
+        continue;
+      }
+      if (nested->kind == StmtKind::Func) {
         hoist(*nested);
+      } else if (nested->kind == StmtKind::Template) {
+        hoistTemplate(*nested);
       }
     }
     for (const auto &nested : parsed.program.statements) {
@@ -1004,6 +1017,20 @@ private:
       compileExpr(statement.expr.get());
       compileExpr(statement.expr2.get());
       emit(Op::ListSet, 0, 0, statement.line, statement.column);
+      break;
+    case StmtKind::RecordSet:
+      compileExpr(statement.expr.get());
+      compileExpr(statement.expr2.get());
+      emit(Op::RecordSet, internFieldReference(statement.name), 0, statement.line,
+           statement.column);
+      break;
+    case StmtKind::Template:
+      if (!root) {
+        fail(statement.line, statement.column,
+             "Шаблон запису можна оголошувати лише на верхньому рівні.");
+        return;
+      }
+      compileTemplate(statement);
       break;
     case StmtKind::If:
       compileIf(statement);
@@ -1492,6 +1519,15 @@ private:
       emit(Op::RecordField, reference, 0, expr->line, expr->column);
       break;
     }
+    case ExprKind::Shape:
+      compileShape(*expr);
+      break;
+    case ExprKind::Method:
+      compileMethodCall(*expr);
+      break;
+    case ExprKind::ListOp:
+      compileListOp(*expr);
+      break;
     }
   }
 
@@ -1762,6 +1798,423 @@ private:
     emitBool(false, expr.line, expr.column);
     patch(end);
     patch(endRight);
+  }
+
+  void aliasLocal(const std::string &name, const std::string &key, std::uint32_t slot) {
+    Local local;
+    local.name = name;
+    local.key = key;
+    local.slot = slot;
+    local.visible = true;
+    locals_.push_back(local);
+  }
+
+  [[nodiscard]] std::uint32_t internFieldReference(const std::string &name) {
+    const auto reference = static_cast<std::uint32_t>(chunk_->fieldReferences.size());
+    chunk_->fieldReferences.push_back(fieldName(name));
+    return reference;
+  }
+
+  [[nodiscard]] std::uint32_t internMethodName(const std::string &name) {
+    const FieldName field = fieldName(name);
+    for (std::size_t index = 0; index < program_.methodNames.size(); ++index) {
+      if (program_.methodNames[index].exact == field.exact &&
+          program_.methodNames[index].key == field.key) {
+        return static_cast<std::uint32_t>(index);
+      }
+    }
+    program_.methodNames.push_back(field);
+    return static_cast<std::uint32_t>(program_.methodNames.size() - 1);
+  }
+
+  [[nodiscard]] static int rankMatch(const FieldName &want, const FieldName &have) {
+    if (want.exact != noFieldId && want.exact == have.exact) {
+      return 3;
+    }
+    if (want.key != noFieldId && want.key == have.key) {
+      return 2;
+    }
+    for (const std::uint32_t stem : want.stems) {
+      for (const std::uint32_t other : have.stems) {
+        if (stem == other) {
+          return 1;
+        }
+      }
+    }
+    return 0;
+  }
+
+  [[nodiscard]] int findShape(const std::string &name) const {
+    const std::string key = nounKey(name);
+    int found = -1;
+    for (std::size_t index = 0; index < program_.shapes.size(); ++index) {
+      if (program_.shapes[index].key != key) {
+        continue;
+      }
+      if (found >= 0) {
+        return -2;
+      }
+      found = static_cast<int>(index);
+    }
+    return found;
+  }
+
+  [[nodiscard]] int findMethodFunction(const std::string &shapeKey,
+                                       const std::string &methodName) const {
+    const std::string prefix = "$метод:" + shapeKey + ":" + nounKey(methodName) + ":";
+    for (std::size_t index = 0; index < program_.functions.size(); ++index) {
+      if (program_.functions[index].key.rfind(prefix, 0) == 0) {
+        return static_cast<int>(index);
+      }
+    }
+    return -1;
+  }
+
+  void hoistTemplate(const Stmt &statement) {
+    const SpanScope span(currentSpan_, statement.span);
+    const std::string key = nounKey(statement.name);
+    if (findShape(statement.name) >= 0) {
+      fail(statement.line, statement.column, "Шаблон «" + statement.name + "» уже оголошено.");
+      return;
+    }
+    if (findFunction(statement.name) >= 0) {
+      fail(statement.line, statement.column, "Назва «" + statement.name + "» уже є дією.");
+      return;
+    }
+    RecordShape shape;
+    shape.name = statement.name;
+    shape.key = key;
+    for (const auto &method : statement.thenBody) {
+      if (method == nullptr || method->kind != StmtKind::Func) {
+        continue;
+      }
+      for (const std::string &param : method->params) {
+        const std::string paramKey = nounKey(param);
+        if (paramKey == nounKey("себе") || paramKey == nounKey("собі")) {
+          fail(method->line, method->column, "«" + param + "» є назвою самого запису.");
+        }
+      }
+      const std::string methodKey = nounKey(method->name);
+      for (const MethodRef &existing : shape.methods) {
+        if (nounKey(existing.name) == methodKey) {
+          fail(method->line, method->column,
+               "Дія «" + method->name + "» у записі «" + statement.name + "» повторюється.");
+        }
+      }
+      CompiledFunction function;
+      function.name = method->name;
+      function.key =
+        "$метод:" + key + ":" + methodKey + ":" + std::to_string(program_.functions.size());
+      function.origin = currentOrigin_;
+      function.arity = static_cast<int>(method->params.size());
+      function.parameters = method->params;
+      MethodRef reference;
+      reference.name = method->name;
+      reference.field = fieldName(method->name);
+      reference.function = static_cast<std::uint32_t>(program_.functions.size());
+      program_.functions.push_back(std::move(function));
+      shape.methods.push_back(std::move(reference));
+    }
+    program_.shapes.push_back(std::move(shape));
+  }
+
+  void compileMethod(const Stmt &statement, std::uint32_t index) {
+    inFunction_ = true;
+    locals_.clear();
+    localCount_ = 0;
+    chunk_ = &program_.functions[index].chunk;
+    chunk_->code.clear();
+    chunk_->constants.clear();
+    chunk_->localNames.clear();
+    chunk_->recordFields.clear();
+    chunk_->fieldReferences.clear();
+    const std::uint32_t receiver = pushLocal("себе", nounKey("себе"), true, false, -1);
+    aliasLocal("собі", nounKey("собі"), receiver);
+    for (const std::string &param : statement.params) {
+      declareName(param, statement.line, statement.column);
+    }
+    compileBlock(statement.thenBody);
+    emitEmpty(statement.line, statement.column);
+    emit(Op::Return, 0, 0, statement.line, statement.column);
+    program_.functions[index].localCount = reuseLocalSlots(
+      *chunk_, localCount_, static_cast<std::uint32_t>(statement.params.size()) + 1);
+    program_.functions[index].arity = static_cast<int>(statement.params.size());
+    inFunction_ = false;
+    locals_.clear();
+    localCount_ = 0;
+    chunk_ = &program_.main;
+  }
+
+  void compileTemplate(const Stmt &statement) {
+    for (const auto &method : statement.thenBody) {
+      if (method == nullptr) {
+        continue;
+      }
+      const int index = findMethodFunction(nounKey(statement.name), method->name);
+      if (index < 0) {
+        continue;
+      }
+      compileMethod(*method, static_cast<std::uint32_t>(index));
+    }
+  }
+
+  void compileShape(const Expr &expr) {
+    const int shape = findShape(expr.text);
+    if (shape == -2) {
+      fail(expr.line, expr.column, "Неоднозначне ім'я «" + expr.text + "».");
+      return;
+    }
+    if (shape < 0) {
+      fail(expr.line, expr.column, "Невідомий шаблон запису «" + expr.text + "».");
+      return;
+    }
+    for (std::size_t index = 0; index < expr.fields.size(); ++index) {
+      for (std::size_t previous = 0; previous < index; ++previous) {
+        if (nounKey(expr.fields[index]) == nounKey(expr.fields[previous])) {
+          fail(expr.line, expr.column, "Поле «" + expr.fields[index] + "» повторюється.");
+        }
+      }
+    }
+    for (const auto &kid : expr.kids) {
+      compileExpr(kid.get());
+    }
+    const auto layout = static_cast<std::uint32_t>(chunk_->recordFields.size());
+    std::vector<FieldName> fields;
+    for (const std::string &field : expr.fields) {
+      fields.push_back(fieldName(field));
+    }
+    chunk_->recordFields.push_back(std::move(fields));
+    emit(Op::MakeShape, layout, static_cast<std::uint32_t>(shape), expr.line, expr.column);
+  }
+
+  struct CallbackBits {
+    std::uint32_t id = 0;
+    std::uint32_t flags = 0;
+  };
+
+  [[nodiscard]] std::optional<CallbackBits> resolveCallback(const std::string &name, int line,
+                                                            int column, int minimum, int maximum) {
+    const Binding binding = lookup(name);
+    if (binding.kind == BindingKind::Ambiguous) {
+      fail(line, column, "Неоднозначне ім'я «" + name + "».");
+      return std::nullopt;
+    }
+    if (binding.kind == BindingKind::Missing) {
+      fail(line, column, "Невідоме ім'я «" + name + "».");
+      return std::nullopt;
+    }
+    if (binding.kind != BindingKind::Function && binding.kind != BindingKind::Native) {
+      fail(line, column, "«" + name + "» не є дією.");
+      return std::nullopt;
+    }
+    if (binding.kind == BindingKind::Native &&
+        binding.index == static_cast<std::uint32_t>(NativeId::Read)) {
+      fail(line, column, "«прочитати» не може бути дією списку.");
+      return std::nullopt;
+    }
+    if (binding.arity < minimum || binding.arity > maximum) {
+      fail(line, column, "Дія «" + binding.name + "» не підходить за кількістю аргументів.");
+      return std::nullopt;
+    }
+    CallbackBits bits;
+    bits.id = binding.index;
+    bits.flags = static_cast<std::uint32_t>(binding.arity);
+    if (binding.kind == BindingKind::Native) {
+      bits.flags |= kCallbackNative;
+    }
+    return bits;
+  }
+
+  void compileMethodCall(const Expr &expr) {
+    if (expr.kids.empty()) {
+      fail(expr.line, expr.column, "Очікувався запис.");
+      return;
+    }
+    const FieldName want = fieldName(expr.text);
+    struct Hit {
+      std::size_t shape = 0;
+      std::size_t method = 0;
+    };
+    std::vector<Hit> hits;
+    for (std::size_t shape = 0; shape < program_.shapes.size(); ++shape) {
+      int best = 0;
+      std::size_t method = 0;
+      int count = 0;
+      for (std::size_t index = 0; index < program_.shapes[shape].methods.size(); ++index) {
+        const int rank = rankMatch(want, program_.shapes[shape].methods[index].field);
+        if (rank > best) {
+          best = rank;
+          method = index;
+          count = 1;
+        } else if (rank == best && rank > 0) {
+          ++count;
+        }
+      }
+      if (count > 1) {
+        fail(expr.line, expr.column, "Неоднозначна дія «" + expr.text + "».");
+        return;
+      }
+      if (best > 0) {
+        hits.push_back(Hit{shape, method});
+      }
+    }
+    if (hits.empty()) {
+      fail(expr.line, expr.column, "Невідома дія запису «" + expr.text + "».");
+      return;
+    }
+    const std::size_t argc = expr.kids.size() - 1;
+    bool named = false;
+    bool positional = false;
+    for (std::size_t index = 1; index < expr.kids.size(); ++index) {
+      const bool hasName = index < expr.fields.size() && !expr.fields[index].empty();
+      named = named || hasName;
+      positional = positional || !hasName;
+    }
+    if (named && positional) {
+      fail(expr.line, expr.column, "Іменований аргумент не можна змішувати з позиційним.");
+      return;
+    }
+    if (named && hits.size() != 1) {
+      fail(expr.line, expr.column,
+           "Іменовані аргументи дії «" + expr.text + "» неоднозначні, бо її мають кілька записів.");
+      return;
+    }
+    if (hits.size() == 1) {
+      const MethodRef &method = program_.shapes[hits[0].shape].methods[hits[0].method];
+      const CompiledFunction &function = program_.functions[method.function];
+      if (named) {
+        std::vector<const Expr *> ordered(function.parameters.size(), nullptr);
+        std::vector<bool> seen(function.parameters.size(), false);
+        for (std::size_t index = 1; index < expr.kids.size(); ++index) {
+          const std::string given = index < expr.fields.size() ? expr.fields[index] : std::string{};
+          bool ambiguous = false;
+          const int match = parameterIndex(given, function.parameters, ambiguous);
+          if (ambiguous) {
+            fail(expr.line, expr.column, "Ім'я «" + given + "» відповідає кільком параметрам.");
+            return;
+          }
+          if (match < 0) {
+            fail(expr.line, expr.column,
+                 "У дії «" + expr.text + "» немає параметра «" + given + "».");
+            return;
+          }
+          const auto slot = static_cast<std::size_t>(match);
+          if (seen[slot]) {
+            fail(expr.line, expr.column, "Аргумент «" + given + "» передано двічі.");
+            return;
+          }
+          seen[slot] = true;
+          ordered[slot] = expr.kids[index].get();
+        }
+        for (std::size_t index = 0; index < seen.size(); ++index) {
+          if (!seen[index]) {
+            fail(expr.line, expr.column, "Бракує аргументу «" + function.parameters[index] + "».");
+            return;
+          }
+        }
+        for (const Expr *argument : ordered) {
+          compileExpr(argument);
+        }
+      } else if (static_cast<std::size_t>(function.arity) != argc) {
+        fail(expr.line, expr.column,
+             "Дія «" + expr.text + "» отримала хибну кількість аргументів.");
+        return;
+      } else {
+        for (std::size_t index = 1; index < expr.kids.size(); ++index) {
+          compileExpr(expr.kids[index].get());
+        }
+      }
+    } else {
+      for (std::size_t index = 1; index < expr.kids.size(); ++index) {
+        compileExpr(expr.kids[index].get());
+      }
+    }
+    compileExpr(expr.kids.front().get());
+    emit(Op::CallMethod, internMethodName(expr.text), static_cast<std::uint32_t>(argc), expr.line,
+         expr.column);
+  }
+
+  void compileListOp(const Expr &expr) {
+    const auto callback = [&](int minimum, int maximum) -> std::optional<CallbackBits> {
+      if (expr.fields.empty() || expr.fields.front().empty()) {
+        fail(expr.line, expr.column, "Очікувалося «дією».");
+        return std::nullopt;
+      }
+      return resolveCallback(expr.fields.front(), expr.line, expr.column, minimum, maximum);
+    };
+    const auto emitList = [&](Op op, const CallbackBits &bits) {
+      if (expr.kids.empty()) {
+        fail(expr.line, expr.column, "Очікувався список.");
+        return;
+      }
+      compileExpr(expr.kids.front().get());
+      emit(op, bits.id, bits.flags, expr.line, expr.column);
+    };
+    if (expr.text == "відібрати" || expr.text == "перетворити" || expr.text == "знайти" ||
+        expr.text == "номер-дії" || expr.text == "усі" || expr.text == "якесь") {
+      const auto bits = callback(1, 2);
+      if (!bits) {
+        return;
+      }
+      const Op op = expr.text == "відібрати"     ? Op::ListFilter
+                    : expr.text == "перетворити" ? Op::ListMap
+                    : expr.text == "знайти"      ? Op::ListFind
+                    : expr.text == "номер-дії"   ? Op::ListFindIndex
+                    : expr.text == "усі"         ? Op::ListEvery
+                                                 : Op::ListSome;
+      emitList(op, *bits);
+      return;
+    }
+    if (expr.text == "впорядкувати") {
+      const auto bits = callback(2, 2);
+      if (!bits) {
+        return;
+      }
+      emitList(Op::ListSort, *bits);
+      return;
+    }
+    if (expr.text == "скласти") {
+      auto bits = callback(2, 3);
+      if (!bits) {
+        return;
+      }
+      if (expr.flag) {
+        bits->flags |= kCallbackStart;
+        if (expr.kids.size() < 2) {
+          fail(expr.line, expr.column, "Очікувалося початкове значення.");
+          return;
+        }
+        compileExpr(expr.kids[1].get());
+      }
+      emitList(Op::ListFold, *bits);
+      return;
+    }
+    if (expr.kids.empty()) {
+      fail(expr.line, expr.column, "Очікувався список.");
+      return;
+    }
+    if (expr.text == "з'єднати") {
+      if (expr.kids.size() < 2) {
+        fail(expr.line, expr.column, "Очікувався список.");
+        return;
+      }
+      compileExpr(expr.kids[0].get());
+      compileExpr(expr.kids[1].get());
+      emit(Op::ListConcat, 0, 0, expr.line, expr.column);
+      return;
+    }
+    if (expr.text == "номер" || expr.text == "містить") {
+      if (expr.kids.size() < 2) {
+        fail(expr.line, expr.column, "Очікувався список.");
+        return;
+      }
+      compileExpr(expr.kids[0].get());
+      compileExpr(expr.kids[1].get());
+      emit(expr.text == "номер" ? Op::ListIndexOf : Op::ListContains, 0, 0, expr.line, expr.column);
+      return;
+    }
+    compileExpr(expr.kids.front().get());
+    emit(expr.text == "унікальні" ? Op::ListUnique : Op::ListReverse, 0, 0, expr.line, expr.column);
   }
 };
 

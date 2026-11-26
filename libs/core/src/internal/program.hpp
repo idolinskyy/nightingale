@@ -48,6 +48,22 @@ enum class Op : std::uint8_t {
   Neg,
   Halt,
   ListSet,
+  RecordSet,
+  MakeShape,
+  CallMethod,
+  ListFilter,
+  ListMap,
+  ListSort,
+  ListFind,
+  ListFindIndex,
+  ListIndexOf,
+  ListContains,
+  ListReverse,
+  ListConcat,
+  ListUnique,
+  ListFold,
+  ListEvery,
+  ListSome,
 };
 
 enum class NativeId : std::uint32_t {
@@ -92,6 +108,10 @@ struct Constant {
 };
 
 inline constexpr std::uint32_t noFieldId = std::numeric_limits<std::uint32_t>::max();
+inline constexpr std::uint32_t kNoShape = std::numeric_limits<std::uint32_t>::max();
+inline constexpr std::uint32_t kCallbackNative = 1u << 31;
+inline constexpr std::uint32_t kCallbackStart = 1u << 30;
+inline constexpr std::uint32_t kCallbackArityMask = 0xff;
 
 struct FieldName {
   std::string spelling;
@@ -106,6 +126,18 @@ struct Chunk {
   std::vector<std::string> localNames;
   std::vector<std::vector<FieldName>> recordFields;
   std::vector<FieldName> fieldReferences;
+};
+
+struct MethodRef {
+  std::string name;
+  FieldName field;
+  std::uint32_t function = 0;
+};
+
+struct RecordShape {
+  std::string name;
+  std::string key;
+  std::vector<MethodRef> methods;
 };
 
 struct CompiledFunction {
@@ -124,6 +156,8 @@ struct CompiledProgram {
   std::vector<std::string> globalNames;
   std::vector<std::string> fieldSymbols;
   std::vector<std::string> files;
+  std::vector<FieldName> methodNames;
+  std::vector<RecordShape> shapes;
 };
 
 enum class ValueKind { Empty, Bool, Number, String, List, Record };
@@ -145,6 +179,7 @@ struct Record {
   std::unordered_map<std::uint32_t, std::size_t> exact;
   std::unordered_map<std::uint32_t, std::size_t> keys;
   std::unordered_map<std::uint32_t, std::size_t> stems;
+  std::uint32_t shape = kNoShape;
 };
 
 [[nodiscard]] inline std::string showNumber(double number) {

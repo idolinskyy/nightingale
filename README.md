@@ -205,11 +205,12 @@ quotes, `\n` means a newline, `\\` a backslash, and `\"` a quote; `«»` is lite
 
 ## Records And Nested Data
 
-A record is a value with named fields, not a class or a custom type:
+A record is a value with named fields. A field write is visible through every name of that same record:
 
 ```text
 нехай координати це запис з x 1 та шириною 3.
 написати поле x у координатах.
+нехай поле x у координатах це 4.
 написати поле ширину у координатах.
 написати довжина координат.
 ```
@@ -238,7 +239,31 @@ byte. Indices start at one; zero, fractional, empty, out-of-range indices and
 non-text values produce runtime errors. A grapheme consisting of several code
 points, such as a letter followed by a combining mark, occupies several positions.
 
-`включити` joins files into one program. Not in this version: custom types, a free case system, and a language server.
+A record template declares actions. `себе` and `собі` are the same receiver, and the caller does not pass it:
+
+```text
+запис точка має
+    дія зсунути з dx та dy дає
+        нехай поле x у собі це поле x у собі + dx.
+        повернути себе.
+    кінець.
+кінець.
+нехай а це точка з x 1 та y 2.
+зсунути у а з dx = 3 та dy = 1.
+```
+
+`точка з x 1 та y 2` builds a record of that template. A bare `запис з` has no actions.
+The same action name may exist on two templates; the body comes from the value's template.
+A program that contains a template is stored as bytecode version 3. A program without one stays version 1 or 2.
+
+`відібрати`, `впорядкувати`, and `перетворити` build a new list and leave the source unchanged.
+The action receives the element, and with two parameters also the index starting at one.
+Sorting is stable and always compares two values. `знайти дію`, `номер дії`, `номер` of a value,
+`містить`, `обернути`, `з'єднати`, `унікальні`, `скласти`, `усі`, and `якесь` follow the same rule.
+`скласти … від` sets the start value; without `від` the start is the first element.
+
+`включити` joins files into one program. Not in this version: type marks before a name, and a free case system.
+The language server is the separate `nightingale-lsp` command.
 
 ## Command
 
@@ -308,13 +333,19 @@ list that moves the cursor to the reported line. “Файл → Відкрит�
 without executing it and updates the error list. The window starts with the
 language features example. “Файл → Приклади” opens the rest of the library in
 `examples`: arithmetic with signs, a quadratic equation, Gaussian elimination, logic, loops, actions, a shape library,
-a program that includes that library, lists, records, text, and input. A file or example just opened is not marked modified until the text
+a program that includes that library, lists, records, methods, filtering, text, and input.
+`packaging/linux/bundle.sh` packs `nightingale`, `nightingale-gui`, the Qt libraries, and the platform plugins together. Hunspell stays a system library.
+A file or example just opened is not marked modified until the text
 actually differs from what was loaded. The open dialog and the folder list show `*.слв` and `*.слвб` files. Each open file has its own tab. Under the output pane there is an input field. Its
 lines are the stream for `прочитати`; an empty field and the end of that stream
 yield empty text. A direct `нехай число це прочитати` still becomes a number,
 and `нехай прапор це прочитати` a boolean, because the compiler records that
-mode. A larger expression keeps the line as text. The
-editor calls the same `Engine` as the command. Debug mode is available through
+mode. A larger expression keeps the line as text.
+`nightingale-lsp` speaks LSP over standard streams and calls the same `Engine`.
+It publishes diagnostics (UTF-16 positions from zero, a 350 ms pause, and a stale result is dropped),
+completion, go to definition, hover, and formatting from `tabSize` and `insertSpaces`.
+A diagnostic from `включити` stays on its own file. The server does not debug.
+The editor calls the same `Engine` as the command. Debug mode is available through
 “Налагодити” or `nightingale --налагоджувати file.slv --точка 12`. While paused,
 continue, step to the next sentence, step into an action, globals, locals, and the
 call stack are available. The command and the editor do not debug a `.слвб` file.

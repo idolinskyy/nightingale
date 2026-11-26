@@ -39,7 +39,10 @@ enum class ExprKind {
   Element,
   Character,
   Record,
-  Field
+  Field,
+  Shape,
+  Method,
+  ListOp
 };
 
 struct Expr {
@@ -64,6 +67,8 @@ enum class StmtKind {
   ListAppend,
   ListRemove,
   ListSet,
+  RecordSet,
+  Template,
   If,
   While,
   For,

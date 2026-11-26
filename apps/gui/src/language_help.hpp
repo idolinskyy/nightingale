@@ -1,6 +1,10 @@
 #pragma once
 
+#include <core/lexer.hpp>
+
+#include <QClipboard>
 #include <QDialog>
+#include <QGuiApplication>
 #include <QHash>
 #include <QLineEdit>
 #include <QSplitter>
@@ -9,6 +13,7 @@
 #include <QVBoxLayout>
 
 #include <utility>
+#include <vector>
 
 class LanguageHelp : public QDialog {
 public:
@@ -27,9 +32,19 @@ public:
 
     browser_ = new QTextBrowser(this);
     browser_->setOpenLinks(false);
-    browser_->setHtml(helpHtml());
-    connect(browser_, &QTextBrowser::anchorClicked, this,
-            [this](const QUrl &url) { showAnchor(url.fragment()); });
+    browser_->setHtml(decorateExamples(helpHtml()));
+    connect(browser_, &QTextBrowser::anchorClicked, this, [this](const QUrl &url) {
+      const QString fragment = url.fragment();
+      if (fragment.startsWith(QStringLiteral("copy-"))) {
+        bool ok = false;
+        const int index = fragment.mid(5).toInt(&ok);
+        if (ok) {
+          copyExample(index);
+        }
+        return;
+      }
+      showAnchor(fragment);
+    });
 
     addTopic(nullptr, QStringLiteral("Зміст"), QStringLiteral("contents"));
     auto *language = addTopic(nullptr, QStringLiteral("Мова"), QStringLiteral("language"));
@@ -48,6 +63,7 @@ public:
     addTopic(language, QStringLiteral("Записи"), QStringLiteral("records"));
     addTopic(language, QStringLiteral("Файли і час"), QStringLiteral("files"));
     auto *editor = addTopic(nullptr, QStringLiteral("Редактор"), QStringLiteral("editor"));
+    addTopic(editor, QStringLiteral("Мовний сервер"), QStringLiteral("lsp"));
     addTopic(editor, QStringLiteral("Доповнення"), QStringLiteral("completion"));
     addTopic(editor, QStringLiteral("Налагодження"), QStringLiteral("debug"));
     toc_->expandAll();
@@ -96,6 +112,21 @@ public:
 
   [[nodiscard]] QString currentTopic() const { return currentTopic_; }
   [[nodiscard]] QString pageText() const { return browser_->toPlainText(); }
+  [[nodiscard]] QString pageHtml() const { return browser_->toHtml(); }
+  [[nodiscard]] int exampleCount() const { return static_cast<int>(examples_.size()); }
+  [[nodiscard]] QString exampleSource(int index) const {
+    return index >= 0 && index < exampleCount() ? examples_[static_cast<std::size_t>(index)]
+                                                : QString{};
+  }
+
+  void copyExample(int index) {
+    if (index < 0 || index >= exampleCount()) {
+      return;
+    }
+    if (QClipboard *clipboard = QGuiApplication::clipboard()) {
+      clipboard->setText(examples_[static_cast<std::size_t>(index)]);
+    }
+  }
 
 private:
   QTreeWidgetItem *addTopic(QTreeWidgetItem *parent, const QString &title, const QString &anchor) {
@@ -167,6 +198,7 @@ private:
       {QStringLiteral("прибрати"), QStringLiteral("lists")},
       {QStringLiteral("запис"), QStringLiteral("records")},
       {QStringLiteral("поле"), QStringLiteral("records")},
+      {QStringLiteral("nightingale-lsp"), QStringLiteral("lsp")},
       {QStringLiteral("файл"), QStringLiteral("files")},
       {QStringLiteral("зараз"), QStringLiteral("files")},
       {QStringLiteral("+"), QStringLiteral("operators")},
@@ -222,6 +254,121 @@ private:
       return QStringLiteral("operators");
     }
     return {};
+  }
+
+  QString decorateExamples(QString html) {
+    examples_.clear();
+    QString result;
+    qsizetype cursor = 0;
+    while (cursor < html.size()) {
+      const qsizetype start = html.indexOf(QStringLiteral("<pre>"), cursor);
+      if (start < 0) {
+        result += html.mid(cursor);
+        break;
+      }
+      result += html.mid(cursor, start - cursor);
+      const qsizetype end = html.indexOf(QStringLiteral("</pre>"), start);
+      if (end < 0) {
+        result += html.mid(start);
+        break;
+      }
+      QString plain = html.mid(start + 5, end - (start + 5));
+      plain.replace(QStringLiteral("&lt;"), QStringLiteral("<"));
+      plain.replace(QStringLiteral("&gt;"), QStringLiteral(">"));
+      plain.replace(QStringLiteral("&quot;"), QStringLiteral("\""));
+      plain.replace(QStringLiteral("&amp;"), QStringLiteral("&"));
+      if (plain.startsWith(QLatin1Char('\n'))) {
+        plain.remove(0, 1);
+      }
+      if (plain.endsWith(QLatin1Char('\n'))) {
+        plain.chop(1);
+      }
+      const auto index = static_cast<int>(examples_.size());
+      examples_.push_back(plain);
+      result += QStringLiteral("<p style=\"margin:0 0 4px 0\"><a href=\"#copy-%1\">Копіювати</a></p>"
+                               "<pre style=\"font-family:monospace;background:#f8fafc;padding:8px\">")
+                  .arg(index);
+      result += highlightSource(plain);
+      result += QStringLiteral("</pre>");
+      cursor = end + 6;
+    }
+    return result;
+  }
+
+  [[nodiscard]] static QString highlightSource(const QString &source) {
+    const auto lexed = ngl::core::lex(source.toStdString());
+    const QStringList rows = source.split(QLatin1Char('\n'));
+    QString html;
+    for (int line = 0; line < rows.size(); ++line) {
+      if (line != 0) {
+        html += QLatin1Char('\n');
+      }
+      const QList<uint> points = rows.at(line).toUcs4();
+      QVector<QString> colors(points.size());
+      const auto paint = [&](int start, int end, const QString &color) {
+        for (int index = start; index < end && index < colors.size(); ++index) {
+          if (index >= 0) {
+            colors[index] = color;
+          }
+        }
+      };
+      for (const ngl::core::Token &token : lexed.tokens) {
+        if (token.line != line + 1 || token.endLine != token.line) {
+          continue;
+        }
+        QString color;
+        if (token.kind == ngl::core::TokenKind::String) {
+          color = QStringLiteral("#047857");
+        } else if (token.kind == ngl::core::TokenKind::Number) {
+          color = QStringLiteral("#c2410c");
+        } else if (ngl::core::isHighlightWord(token.text)) {
+          color = QStringLiteral("#1d4ed8");
+        }
+        if (!color.isEmpty()) {
+          paint(token.column - 1, token.endColumn - 1, color);
+        }
+      }
+      int comment = -1;
+      for (int index = 0; index + 1 < points.size(); ++index) {
+        if (points.at(index) == '/' && points.at(index + 1) == '/' && colors.at(index).isEmpty()) {
+          comment = index;
+          break;
+        }
+      }
+      if (comment >= 0) {
+        paint(comment, static_cast<int>(points.size()), QStringLiteral("#6b7280"));
+      }
+      QString open;
+      for (int index = 0; index < points.size(); ++index) {
+        if (colors.at(index) != open) {
+          if (!open.isEmpty()) {
+            html += QStringLiteral("</span>");
+          }
+          open = colors.at(index);
+          if (!open.isEmpty()) {
+            html += QStringLiteral("<span style=\"color:%1\">").arg(open);
+          }
+        }
+        html += escapeChar(static_cast<char32_t>(points.at(index)));
+      }
+      if (!open.isEmpty()) {
+        html += QStringLiteral("</span>");
+      }
+    }
+    return html;
+  }
+
+  [[nodiscard]] static QString escapeChar(char32_t code) {
+    if (code == '<') {
+      return QStringLiteral("&lt;");
+    }
+    if (code == '>') {
+      return QStringLiteral("&gt;");
+    }
+    if (code == '&') {
+      return QStringLiteral("&amp;");
+    }
+    return QString::fromUcs4(&code, 1);
   }
 
   [[nodiscard]] static QString helpHtml() {
@@ -398,12 +545,47 @@ private:
 <code>нехай елемент це 4.</code> лишається оголошенням імені <code>елемент</code>.
 Список не можна вкласти сам у себе, навіть через інший список або запис.
 Кілька імен можуть указувати на один список: зміна видна через кожне таке ім'я.</p>
+<pre>дія парне з числа дає
+    повернути (остача з числа та 2) = 0.
+кінець.
+дія менше з першого та другого дає
+    повернути першого &lt; другого.
+кінець.
+нехай числа це список з 3, 1, 4 та 1.
+нехай відібрані це відібрати числа дією парне.
+нехай за-зростанням це впорядкувати числа дією менше.
+написати числа.
+написати відібрані.
+написати за-зростанням.</pre>
+<p><code>відібрати</code>, <code>впорядкувати</code> і <code>перетворити</code> будують новий список.
+Список-джерело не змінюється. Дія отримує значення, а якщо в неї два параметри — ще й номер з одиниці.
+Упорядкування завжди передає два значення і лишає рівні елементи в попередньому порядку.
+Дія впорядкування має повернути <code>так</code> або <code>ні</code>.
+<code>знайти дію парне у числах</code> дає перший підхожий елемент або <code>порожнє</code>,
+<code>номер дії парне у числах</code> — його номер, <code>номер 4 у числах</code> — номер значення,
+<code>містить 4 у числах</code> — <code>так</code> або <code>ні</code>.
+<code>обернути</code>, <code>з'єднати</code> й <code>унікальні</code> теж дають новий список.
+<code>скласти числа дією сума від 0</code> згортає список; без <code>від</code> початок — перший елемент,
+а порожній список тоді є помилкою. <code>усі</code> і <code>якесь</code> відповідають <code>так</code> або <code>ні</code>.</p>
 
 <a name="records"></a><h2 id="records">Записи</h2>
-<pre>нехай точка це запис з x 1 та y 2.
-написати поле x у точка.</pre>
-<p>Запис зберігає іменовані поля. Поле читають реченням <code>поле ім'я у запису</code>.
-Запис не є класом і не має методів.</p>
+<pre>запис точка має
+    дія зсунути з dx та dy дає
+        нехай поле x у собі це поле x у собі + dx.
+        нехай поле y у собі це поле y у собі + dy.
+        повернути себе.
+    кінець.
+кінець.
+нехай а це точка з x 1 та y 2.
+нехай б це а.
+зсунути у а з dx = 3 та dy = 4.
+написати поле x у б.</pre>
+<p>Запис зберігає іменовані поля. Поле читають і записують реченням
+<code>поле ім'я у запису</code>. Кілька імен одного запису бачать ту саму зміну.
+Запис не може містити сам себе. Шаблон <code>запис точка має … кінець.</code>
+має дії. <code>себе</code> і <code>собі</code> — це той самий запис, його не передають у виклику.
+Виклик: дія, потім <code>у</code> і запис, далі звичайні або всі іменовані аргументи.
+<code>точка з x 1 та y 2</code> створює запис цього шаблону. Голий <code>запис з</code> дій не має.</p>
 
 <a name="files"></a><h2 id="files">Файли і час</h2>
 <p><code>прочитати файл з «нотатки.txt»</code> повертає вміст файлу текстом.
@@ -434,6 +616,16 @@ Enter ставить новий рядок на рівень блоку. Tab д�
 Чужу версію програма відхиляє текстом і не виконує.
 Поки у вкладці джерело <code>.слв</code>, «Запустити» виконує саме цей текст.
 Зібраний файл не форматується, не зберігається як джерело і не налагоджується.</p>
+<a name="lsp"></a><h2 id="lsp">Мовний сервер</h2>
+<p><code>nightingale-lsp</code> говорить протоколом LSP через стандартні потоки і кличе той самий рушій,
+що редактор і команда. Інший редактор отримує діагностики, доповнення, перехід до оголошення,
+підказку при наведенні і вирівнювання тексту. Пауза перед перевіркою — 350 мс; старіший результат не затирає новіший.
+Налагодження лишається в цьому вікні.</p>
+<pre>нехай відповідь це 42.
+написати відповідь.</pre>
+<p>Позиції в протоколі рахуються в одиницях UTF-16 від нуля. Діагностика з <code>включити</code> лишається
+у файлі, де її знайдено. Відступи форматування беруться з <code>tabSize</code> і <code>insertSpaces</code>.</p>
+
 <p>Поле «Введення» під виводом є потоком <code>прочитати</code>.
 <code>F1</code> або «Довідка → Довідка за словом» відкриває цей текст на темі слова чи знака під курсором.
 «Довідка → Зміст довідки» відкриває початок. Поле над змістом фільтрує теми; Enter шукає ту саму фразу на сторінці.</p>
@@ -460,4 +652,5 @@ Enter ставить новий рядок на рівень блоку. Tab д�
   QTreeWidget *toc_ = nullptr;
   QTextBrowser *browser_ = nullptr;
   QString currentTopic_;
+  std::vector<QString> examples_;
 };
