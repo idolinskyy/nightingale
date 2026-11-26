@@ -45,8 +45,9 @@ The same program is in [examples/привітання.слв](examples/прив�
 `ім'я` / `імені`, `числа` / `число` and `шириною` / `ширину` are forms of one
 name. The engine recognizes a short list of endings and can additionally use
 a Ukrainian Hunspell dictionary.
-The more complete [examples/можливості.слв](examples/можливості.слв) also
-demonstrates lists, records, loops, logic, and conversions.
+Practical programs in `examples` calculate a receipt, a budget, grades,
+utilities, a recipe, a trip, body mass, a loan, a timesheet, tasks, tax, and
+sleep. The other files each focus on one part of the language.
 
 ## Pipeline
 
@@ -272,7 +273,7 @@ The language server is the separate `nightingale-lsp` command.
 ./build/gui/apps/cli/nightingale --зібрати examples/привітання.слв
 ./build/gui/apps/cli/nightingale --розібрати examples/привітання.слвб
 ./build/gui/apps/cli/nightingale examples/привітання.слвб
-./build/gui/apps/cli/nightingale examples/можливості.слв
+./build/gui/apps/cli/nightingale examples/чек.слв
 ./build/gui/apps/cli/nightingale
 ```
 
@@ -345,8 +346,10 @@ mode. A larger expression keeps the line as text.
 It publishes diagnostics (UTF-16 positions from zero, a 350 ms pause, and a stale result is dropped),
 completion, go to definition, hover, and formatting from `tabSize` and `insertSpaces`.
 A diagnostic from `включити` stays on its own file. The server does not debug.
-The editor calls the same `Engine` as the command. Debug mode is available through
-“Налагодити” or `nightingale --налагоджувати file.slv --точка 12`. While paused,
+The editor calls the same `Engine` as the command. Click a line number to set a
+breakpoint; the red mark sits to the left of the digit. “Налагодити” runs until
+the next breakpoint. With none set, it pauses on the first sentence. The command
+does the same: `nightingale --налагоджувати file.slv --точка 12`. While paused,
 continue, step to the next sentence, step into an action, globals, locals, and the
 call stack are available. The command and the editor do not debug a `.слвб` file.
 The side rail shows line numbers, and diagnostic spans receive wavy underlines.

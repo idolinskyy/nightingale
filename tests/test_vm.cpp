@@ -205,6 +205,29 @@ TEST_CASE("Debug run step sentence advances to the next source line", "[vm]") {
   REQUIRE(pausedLines == std::vector<int>{1, 2});
 }
 
+TEST_CASE("Continue runs until the next breakpoint", "[vm]") {
+  ngl::core::Engine engine;
+  std::vector<int> pausedLines;
+  ngl::core::DebugOptions options;
+  options.stopOnStart = true;
+  options.breakpoints = {3};
+  std::ostringstream output;
+
+  const auto result =
+    engine.runDebug("нехай x це 1.\nнехай y це 2.\nнаписати y.\n", output, options,
+                    [&pausedLines](const ngl::core::DebugSnapshot &snapshot) {
+                      pausedLines.push_back(snapshot.line);
+                      if (pausedLines.size() == 1) {
+                        return ngl::core::DebugCommand::Continue;
+                      }
+                      return ngl::core::DebugCommand::Stop;
+                    });
+
+  REQUIRE(result.status == ngl::core::RunStatus::Stopped);
+  REQUIRE(pausedLines == std::vector<int>{1, 3});
+  REQUIRE(output.str().empty());
+}
+
 TEST_CASE("Engine check exposes record fields", "[vm]") {
   ngl::core::Engine engine;
   const auto result = engine.check("нехай точка це запис з x 1 та y 2.\n");
@@ -684,6 +707,49 @@ TEST_CASE("Record fields remain stable across REPL evaluations", "[vm]") {
   REQUIRE(output.str() == "2\n1\n1\n");
 }
 
+TEST_CASE("REPL keeps record templates for the next line", "[vm]") {
+  ngl::core::Engine engine;
+  ngl::core::Session session;
+  std::ostringstream output;
+  REQUIRE(engine.evaluate("запис точка має", session, output).status ==
+          ngl::core::RunStatus::Incomplete);
+  REQUIRE(engine.evaluate("дія зсунути з dx та dy дає", session, output).status ==
+          ngl::core::RunStatus::Incomplete);
+  REQUIRE(engine.evaluate("нехай поле x у собі це поле x у собі + dx.", session, output).status ==
+          ngl::core::RunStatus::Incomplete);
+  REQUIRE(engine.evaluate("нехай поле y у собі це поле y у собі + dy.", session, output).status ==
+          ngl::core::RunStatus::Incomplete);
+  REQUIRE(engine.evaluate("повернути себе.", session, output).status ==
+          ngl::core::RunStatus::Incomplete);
+  REQUIRE(engine.evaluate("кінець.", session, output).status == ngl::core::RunStatus::Incomplete);
+  REQUIRE(engine.evaluate("кінець.", session, output).status == ngl::core::RunStatus::Ok);
+  REQUIRE(engine.evaluate("нехай а це точка з x 1 та y 2.", session, output).status ==
+          ngl::core::RunStatus::Ok);
+  REQUIRE(engine.evaluate("зсунути у а з dy = 4 та dx = 3.", session, output).status ==
+          ngl::core::RunStatus::Ok);
+  output.str("");
+  REQUIRE(engine.evaluate("написати поле x у а.", session, output).status ==
+          ngl::core::RunStatus::Ok);
+  REQUIRE(engine.evaluate("написати поле y у а.", session, output).status ==
+          ngl::core::RunStatus::Ok);
+  REQUIRE(output.str() == "4\n6\n");
+}
+
+TEST_CASE("List callbacks walk the list that existed before the call", "[vm]") {
+  std::string output;
+  const auto result = run("нехай числа це список з 1 та 2.\n"
+                          "дія зіпсувати з значення дає\n"
+                          "додати 9 до списку чисел.\n"
+                          "повернути так.\n"
+                          "кінець.\n"
+                          "нехай відібрані це відібрати числа дією зіпсувати.\n"
+                          "написати числа.\n"
+                          "написати відібрані.\n",
+                          output);
+  REQUIRE(result.status == ngl::core::RunStatus::Ok);
+  REQUIRE(output == "[1, 2, 9, 9]\n[1, 2]\n");
+}
+
 TEST_CASE("Disassembler shows record field and text character instructions", "[vm]") {
   std::ostringstream stream;
   ngl::core::Engine engine;
@@ -957,42 +1023,30 @@ TEST_CASE("Default example runs with and without input", "[vm]") {
   std::ifstream file(NIGHTINGALE_EXAMPLE_PATH, std::ios::binary);
   REQUIRE(file.is_open());
   std::string source{std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>()};
-  const std::string expected =
-    "Ціни: [12, 5, 10]; кількість: 3.\n"
-    "Перша ціна: 12.\n"
-    "Сума вибраних цін: 22.\n"
-    "Коло: 1.\nКоло: 2.\n"
-    "Вартість: 24; решта: 6; половина: 12.\n"
-    "16\n"
-    "Покупка: запис з назва «Яблука», ціна 12 та товари [яблука, груші].\n"
-    "Назва: Яблука; полів: 3.\n"
-    "Перша літера: Я.\n"
-    "Покупку оплачено.\nЯрмарок відкрито.\n"
-    "Межі: так, так, так, так.\n"
-    "Порівняння: так, так, так.\n"
-    "Число: 42.5; текст: 24.\n"
-    "Модуль: 3.5.\nОкруглення: 3.\nОстача: 1.\n"
-    "Корінь: 3.\nДріб: 3.5.\nНова перша ціна: 11.\n"
-    "Примітка: порожнє; кошик: [].\n"
-    "До зустрічі!\nШлях: C:\\ярмарок; напис: \"Соловей\".\n";
+  const std::string lines = "Молоко: 84 грн.\n"
+                            "Хліб: 28 грн.\n"
+                            "Яблука: 45 грн.\n"
+                            "Сума: 157 грн.\n"
+                            "Знижка: 16 грн.\n"
+                            "До сплати: 141 грн.\n";
   std::string output;
   auto result = run(source, output);
   REQUIRE(result.status == ngl::core::RunStatus::Ok);
-  REQUIRE(output == "Вітаю, Олена! Літер у вашому імені: 5.\n" + expected);
+  REQUIRE(output == lines + "Решта: 359 грн.\n");
 
-  const std::string setting = "нехай читати це ні.";
+  const std::string setting = "нехай питати це ні.";
   const auto position = source.find(setting);
   REQUIRE(position != std::string::npos);
-  source.replace(position, setting.size(), "нехай читати це так.");
-  std::istringstream input("Іра\n");
+  source.replace(position, setting.size(), "нехай питати це так.");
+  std::istringstream input("200\n");
   result = run(source, output, &input);
   REQUIRE(result.status == ngl::core::RunStatus::Ok);
-  REQUIRE(output == "Як вас звати?\nВітаю, Іра! Літер у вашому імені: 3.\n" + expected);
+  REQUIRE(output == "Скільки гривень у гаманці?\n" + lines + "Решта: 59 грн.\n");
 
   std::istringstream emptyInput;
   result = run(source, output, &emptyInput);
   REQUIRE(result.status == ngl::core::RunStatus::Ok);
-  REQUIRE(output == "Як вас звати?\nВітаю, друже! Літер у вашому імені: 5.\n" + expected);
+  REQUIRE(output == "Скільки гривень у гаманці?\n" + lines + "Решта: 359 грн.\n");
 }
 
 TEST_CASE("Case forms of a name share one value", "[vm]") {
@@ -1872,6 +1926,8 @@ TEST_CASE("Record fields, methods and list operations") {
   std::ostringstream wrong;
   const auto bareSelf = engine.run(source, wrong);
   REQUIRE(bareSelf.status == ngl::core::RunStatus::Error);
+  REQUIRE_FALSE(bareSelf.diagnostics.empty());
+  REQUIRE(bareSelf.diagnostics.front().message.find("Невідоме") != std::string::npos);
 
   const char *program = R"(запис точка має
     дія зсунути з dx та dy дає

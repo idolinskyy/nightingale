@@ -30,7 +30,7 @@ if(TARGET lsp_app)
 endif()
 
 target_compile_definitions(unit_tests PRIVATE
-    NIGHTINGALE_EXAMPLE_PATH="${PROJECT_SOURCE_DIR}/examples/можливості.слв"
+    NIGHTINGALE_EXAMPLE_PATH="${PROJECT_SOURCE_DIR}/examples/чек.слв"
     NIGHTINGALE_EXAMPLES_DIR="${PROJECT_SOURCE_DIR}/examples")
 
 target_include_directories(unit_tests PRIVATE "${PROJECT_SOURCE_DIR}/libs/core/src")

@@ -41,12 +41,13 @@ struct CompileResult {
   return std::filesystem::absolute(raw).lexically_normal().string();
 }
 
-[[nodiscard]] CompileResult compileSource(std::string_view source,
-                                          const std::vector<CompiledFunction> *previousFunctions,
-                                          const std::vector<std::string> *previousGlobals,
-                                          const std::vector<std::string> *previousFieldSymbols,
-                                          bool echo, bool allowIncomplete,
-                                          std::string_view entryPath = {});
+[[nodiscard]] CompileResult
+compileSource(std::string_view source, const std::vector<CompiledFunction> *previousFunctions,
+              const std::vector<std::string> *previousGlobals,
+              const std::vector<std::string> *previousFieldSymbols, bool echo, bool allowIncomplete,
+              std::string_view entryPath = {},
+              const std::vector<RecordShape> *previousShapes = nullptr,
+              const std::vector<FieldName> *previousMethodNames = nullptr);
 
 [[nodiscard]] std::string disassemble(const CompiledProgram &program);
 

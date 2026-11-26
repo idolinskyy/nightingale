@@ -199,6 +199,38 @@ namespace {
                                                                           : "дія";
     return std::format("{}  {}  argc {}", instruction.a, name, instruction.b);
   }
+  case Op::RecordSet:
+    if (instruction.a < chunk.fieldReferences.size()) {
+      return std::format("{}  {}", instruction.a, chunk.fieldReferences[instruction.a].spelling);
+    }
+    return std::to_string(instruction.a);
+  case Op::MakeShape:
+    if (instruction.b < program.shapes.size()) {
+      return std::format("{}  {}", instruction.b, program.shapes[instruction.b].name);
+    }
+    return std::to_string(instruction.b);
+  case Op::CallMethod:
+    if (instruction.a < program.methodNames.size()) {
+      return std::format("{}  {}  argc {}", instruction.a,
+                         program.methodNames[instruction.a].spelling, instruction.b);
+    }
+    return std::format("{}  argc {}", instruction.a, instruction.b);
+  case Op::ListFilter:
+  case Op::ListMap:
+  case Op::ListSort:
+  case Op::ListFind:
+  case Op::ListFindIndex:
+  case Op::ListFold:
+  case Op::ListEvery:
+  case Op::ListSome: {
+    const auto arity = instruction.b & kCallbackArityMask;
+    const bool native = (instruction.b & kCallbackNative) != 0;
+    if (!native && instruction.a < program.functions.size()) {
+      return std::format("{}  {}  argc {}", instruction.a, program.functions[instruction.a].name,
+                         arity);
+    }
+    return std::format("{}  argc {}", instruction.a, arity);
+  }
   default:
     return "";
   }

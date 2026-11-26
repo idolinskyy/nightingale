@@ -2,6 +2,7 @@
 
 #include "code_editor.hpp"
 #include "editor_settings.hpp"
+#include "file_sidebar.hpp"
 #include "language_help.hpp"
 #include "library_examples.hpp"
 #include "line_highlighter.hpp"
@@ -29,6 +30,7 @@
 #include <QPalette>
 #include <QPlainTextEdit>
 #include <QSplitter>
+#include <QSplitterHandle>
 #include <QStatusBar>
 #include <QStyle>
 #include <QTabWidget>
@@ -180,15 +182,19 @@ public:
     vertical->addWidget(bottomTabs_);
     vertical->setStretchFactor(0, 3);
     vertical->setStretchFactor(1, 1);
-    projectFiles_ = new QListWidget(this);
-    projectFiles_->setObjectName(QStringLiteral("projectFiles"));
-    projectFiles_->setMinimumWidth(140);
-    projectFiles_->setMaximumWidth(280);
+    fileSidebar_ = new FileSidebar(this);
+    projectFiles_ = fileSidebar_->list();
     auto *splitter = new QSplitter(Qt::Horizontal, this);
-    splitter->addWidget(projectFiles_);
+    splitter->addWidget(fileSidebar_);
     splitter->addWidget(vertical);
     splitter->setStretchFactor(0, 0);
     splitter->setStretchFactor(1, 1);
+    splitter->setHandleWidth(5);
+    splitter->setSizes({220, 760});
+    if (QSplitterHandle *handle = splitter->handle(1)) {
+      handle->setStyleSheet(
+        QStringLiteral("background: palette(base); border-left: 1px solid palette(mid);"));
+    }
     setCentralWidget(splitter);
 
     auto *openAction = new QAction(QStringLiteral("Відкрити"), this);
@@ -269,6 +275,8 @@ public:
     assignIcon(settingsAction, "settings");
     help_ = new LanguageHelp(this);
     help_->setAttribute(Qt::WA_QuitOnClose, false);
+    help_->applyAppearance(loadWindowThemeSettings(settings),
+                           loadSyntaxHighlightSettings(settings));
     auto *helpMenu = menuBar()->addMenu(QStringLiteral("Довідка"));
     auto *contextHelpAction = helpMenu->addAction(QStringLiteral("Довідка за словом"));
     contextHelpAction->setShortcut(QKeySequence::HelpContents);
@@ -327,6 +335,8 @@ public:
     connect(openFolderAction, &QAction::triggered, this, [this] { openFolder(); });
     connect(projectFiles_, &QListWidget::itemClicked, this,
             [this](QListWidgetItem *item) { openProjectFile(item); });
+    connect(projectFiles_, &QListWidget::itemActivated, this,
+            [this](QListWidgetItem *item) { openProjectFile(item); });
     connect(saveAction, &QAction::triggered, this, [this] { saveFile(false); });
     connect(saveAsAction, &QAction::triggered, this, [this] { saveFile(true); });
     connect(closeTabAction, &QAction::triggered, this, [this] {
@@ -381,7 +391,7 @@ public:
 
     addPage();
     for (const LibraryExample &example : kLibraryExamples) {
-      if (QString::fromUtf8(example.file) == QStringLiteral("можливості.слв")) {
+      if (QString::fromUtf8(example.file) == QStringLiteral("чек.слв")) {
         showLibraryExample(example);
         break;
       }
@@ -584,9 +594,17 @@ private:
       }
       tab->editor->setFont(font);
       tab->editor->setIndent(indent.tabs, indent.spaces);
-      tab->highlighter->applySyntaxSettings(syntax);
     }
     applyWindowTheme(theme);
+    for (int index = 0; editors_ != nullptr && index < editors_->count(); ++index) {
+      EditorPage *tab = pageAt(index);
+      if (tab != nullptr && tab->highlighter != nullptr) {
+        tab->highlighter->applySyntaxSettings(syntax, theme.base);
+      }
+    }
+    if (help_ != nullptr) {
+      help_->applyAppearance(theme, syntax);
+    }
     if (!saveEditorFont(settings, font) || !saveAppearanceSettings(settings, syntax, theme) ||
         !saveIndentSettings(settings, indent)) {
       QMessageBox::warning(this, QStringLiteral("Налаштування"),
@@ -626,26 +644,9 @@ private:
   }
 
   void applyWindowTheme(const WindowThemeSettings &theme) {
-    QPalette palette = QApplication::palette();
-    palette.setColor(QPalette::Window, theme.window);
-    palette.setColor(QPalette::Base, theme.base);
-    palette.setColor(QPalette::Text, theme.text);
-    palette.setColor(QPalette::WindowText, theme.text);
-    palette.setColor(QPalette::Button, theme.button);
-    palette.setColor(QPalette::ButtonText, theme.text);
-    palette.setColor(QPalette::Highlight, theme.highlight);
-    palette.setColor(QPalette::HighlightedText, theme.highlightText);
-    palette.setColor(QPalette::PlaceholderText, theme.text.darker(140));
-    palette.setColor(QPalette::AlternateBase, theme.base.lighter(104));
-    palette.setColor(QPalette::BrightText, theme.text.lighter(140));
-    palette.setColor(QPalette::ToolTipBase, theme.window);
-    palette.setColor(QPalette::ToolTipText, theme.text);
-    palette.setColor(QPalette::Light, theme.button.lighter(110));
-    palette.setColor(QPalette::Midlight, theme.button.lighter(105));
-    palette.setColor(QPalette::Mid, theme.button.darker(110));
-    palette.setColor(QPalette::Dark, theme.button.darker(130));
-    palette.setColor(QPalette::Shadow, theme.button.darker(150));
+    const QPalette palette = paletteForTheme(theme, QApplication::palette());
     QApplication::setPalette(palette);
+    qApp->setStyleSheet(chromeStyleSheetFor(palette));
     refreshActionIcons();
   }
 
@@ -818,7 +819,8 @@ private:
     tab->highlighter =
       new LineHighlighter(tab->editor->document(), tab->editor->palette().color(QPalette::Base));
     tab->highlighter->setParent(tab);
-    tab->highlighter->applySyntaxSettings(loadSyntaxHighlightSettings(settings));
+    tab->highlighter->applySyntaxSettings(loadSyntaxHighlightSettings(settings),
+                                          tab->editor->palette().color(QPalette::Base));
     tab->checker = new SourceChecker(
       tab->editor,
       [this, tab](const ngl::core::RunResult &result) {
@@ -1117,6 +1119,9 @@ private:
     projectDirectory_ = directory;
     projectFiles_->clear();
     if (directory.isEmpty() || !QDir(directory).exists()) {
+      if (fileSidebar_ != nullptr) {
+        fileSidebar_->showDirectory({}, 0);
+      }
       return;
     }
     const QFileInfoList files = QDir(directory).entryInfoList(
@@ -1130,6 +1135,7 @@ private:
     for (const QFileInfo &info : files) {
       auto *item = new QListWidgetItem(info.fileName(), projectFiles_);
       item->setData(Qt::UserRole, info.absoluteFilePath());
+      item->setToolTip(info.fileName());
       bool opened = false;
       for (int index = 0; editors_ != nullptr && index < editors_->count(); ++index) {
         if (sameFile(pageAt(index), info.absoluteFilePath().toStdString())) {
@@ -1137,14 +1143,13 @@ private:
           break;
         }
       }
-      if (opened) {
-        QFont font = item->font();
-        font.setBold(true);
-        item->setFont(font);
-      }
+      item->setData(fileOpenRole, opened);
       if (!current.isEmpty() && info.canonicalFilePath() == current) {
         projectFiles_->setCurrentItem(item);
       }
+    }
+    if (fileSidebar_ != nullptr) {
+      fileSidebar_->showDirectory(directory, projectFiles_->count());
     }
   }
 
@@ -1422,7 +1427,7 @@ private:
     for (const int line : page_->editor->breakpoints()) {
       options.breakpoints.push_back(line);
     }
-    options.stopOnStart = true;
+    options.stopOnStart = options.breakpoints.empty();
     auto shared = shared_;
     timer_->start();
     worker_ = std::thread([shared, source, input, options, entry, this] {
@@ -1529,7 +1534,9 @@ private:
         if (runPage_->editor->debugLine() != debugSnapshot.line) {
           runPage_->editor->setDebugLine(debugSnapshot.line);
         }
-        statusLabel_->setText(QStringLiteral("Пауза на рядку %1").arg(debugSnapshot.line));
+        statusLabel_->setText(runPage_->editor->hasBreakpoint(debugSnapshot.line)
+                                ? QStringLiteral("Точка зупинки, рядок %1").arg(debugSnapshot.line)
+                                : QStringLiteral("Пауза на рядку %1").arg(debugSnapshot.line));
       } else {
         runPage_->editor->setDebugLine(0);
         statusLabel_->setText(
@@ -1687,6 +1694,7 @@ private:
   QTabWidget *bottomTabs_ = nullptr;
   QListWidget *errors_ = nullptr;
   QListWidget *debugValues_ = nullptr;
+  FileSidebar *fileSidebar_ = nullptr;
   QListWidget *projectFiles_ = nullptr;
   QLabel *cursorLabel_ = nullptr;
   QLabel *statusLabel_ = nullptr;

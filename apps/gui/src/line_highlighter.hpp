@@ -26,15 +26,17 @@ public:
     latin_.setForeground(background.lightness() < 128 ? QColor(255, 210, 90) : QColor(136, 88, 0));
   }
 
-  void applySyntaxSettings(const SyntaxHighlightSettings &settings) {
-    keyword_.setForeground(settings.keyword);
+  void applySyntaxSettings(const SyntaxHighlightSettings &settings,
+                           const QColor &background = QColor()) {
+    const QColor paper = background.isValid() ? background : QColor(Qt::white);
+    keyword_.setForeground(readableOn(settings.keyword, paper));
     keyword_.setFontWeight(settings.keywordBold ? QFont::Bold : QFont::Normal);
-    string_.setForeground(settings.string);
+    string_.setForeground(readableOn(settings.string, paper));
     string_.setFontItalic(settings.stringItalic);
-    comment_.setForeground(settings.comment);
+    comment_.setForeground(readableOn(settings.comment, paper));
     comment_.setFontItalic(settings.commentItalic);
-    number_.setForeground(settings.number);
-    latin_.setForeground(settings.latin);
+    number_.setForeground(readableOn(settings.number, paper));
+    latin_.setForeground(readableOn(settings.latin, paper));
     rehighlight();
   }
 

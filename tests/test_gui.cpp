@@ -1,5 +1,6 @@
 #include "../apps/gui/src/code_editor.hpp"
 #include "../apps/gui/src/editor_settings.hpp"
+#include "../apps/gui/src/file_sidebar.hpp"
 #include "../apps/gui/src/language_help.hpp"
 #include "../apps/gui/src/library_examples.hpp"
 #include "../apps/gui/src/line_highlighter.hpp"
@@ -12,6 +13,7 @@
 
 #include <QApplication>
 #include <QClipboard>
+#include <QCoreApplication>
 #include <QElapsedTimer>
 #include <QEventLoop>
 #include <QFile>
@@ -20,15 +22,26 @@
 #include <QFontInfo>
 #include <QGuiApplication>
 #include <QIcon>
+#include <QImage>
+#include <QLabel>
+#include <QListWidget>
+#include <QMainWindow>
+#include <QMenuBar>
+#include <QMouseEvent>
 #include <QPixmap>
 #include <QSemaphore>
 #include <QTemporaryDir>
 #include <QTextBlock>
+#include <QTextBrowser>
 #include <QTextDocument>
 #include <QTextLayout>
 #include <QThreadPool>
+#include <QToolBar>
 
+#include <algorithm>
+#include <cstdlib>
 #include <stdexcept>
+#include <utility>
 
 namespace {
 
@@ -144,11 +157,93 @@ TEST_CASE("Lucide SVG icons are packaged and render", "[gui]") {
   QApplication application(argc, argv);
 
   REQUIRE(QFile::exists(QStringLiteral(":/icons/save.svg")));
+  REQUIRE(QFile::exists(QStringLiteral(":/icons/file-text.svg")));
+  REQUIRE(QFile::exists(QStringLiteral(":/icons/file-code.svg")));
   const QIcon icon = lucideIcon("save", QApplication::palette());
   const QPixmap pixmap = icon.pixmap(20, 20);
   REQUIRE_FALSE(pixmap.isNull());
   REQUIRE(pixmap.width() == 20);
   REQUIRE(pixmap.height() == 20);
+  REQUIRE_FALSE(lucidePixmap("file-text", QColor(235, 238, 242), 16).isNull());
+  REQUIRE_FALSE(lucidePixmap("file-code", QColor(235, 238, 242), 16).isNull());
+}
+
+TEST_CASE("File sidebar rows stay readable and the selection is inset", "[gui]") {
+  qputenv("QT_QPA_PLATFORM", "offscreen");
+  int argc = 1;
+  char applicationName[] = "sidebar-test";
+  char *argv[] = {applicationName, nullptr};
+  QApplication application(argc, argv);
+
+  REQUIRE(std::string(fileRowIcon(QStringLiteral("логіка.слв"))) == "file-text");
+  REQUIRE(std::string(fileRowIcon(QStringLiteral("модуль.слвб"))) == "file-code");
+
+  const WindowThemeSettings themes[] = {WindowThemeSettings{}, darkThemePreset(),
+                                        contrastThemePreset()};
+  for (const WindowThemeSettings &theme : themes) {
+    const QColor text = inkOn(theme.base, theme.text);
+    const QColor accent = readableSelection(theme.highlight, theme.highlightText).background;
+    const QColor selected = fileRowFill(theme.base, accent, true, false);
+    const QColor hover = fileRowFill(theme.base, accent, false, true);
+    REQUIRE(contrastRatio(text, selected) >= 4.5);
+    REQUIRE(contrastRatio(text, hover) >= 4.5);
+    REQUIRE(contrastRatio(mutedOn(selected, text), selected) >= 4.5);
+  }
+
+  FileSidebar sidebar;
+  sidebar.resize(240, 420);
+  const WindowThemeSettings dark = darkThemePreset();
+  const QColor ink = inkOn(dark.base, dark.text);
+  const SelectionColors selection = readableSelection(dark.highlight, dark.highlightText);
+  QPalette palette;
+  palette.setColor(QPalette::Window, dark.base);
+  palette.setColor(QPalette::Base, dark.base);
+  palette.setColor(QPalette::Text, ink);
+  palette.setColor(QPalette::WindowText, ink);
+  palette.setColor(QPalette::Highlight, selection.background);
+  palette.setColor(QPalette::HighlightedText, selection.text);
+  palette.setColor(QPalette::Mid, mixColors(dark.base, ink, 18));
+  sidebar.setPalette(palette);
+  sidebar.showDirectory(QStringLiteral("/tmp/приклади"), 2);
+  auto *list = sidebar.list();
+  auto *source = new QListWidgetItem(QStringLiteral("чек.слв"), list);
+  source->setData(fileOpenRole, true);
+  new QListWidgetItem(QStringLiteral("модуль.слвб"), list);
+  list->setCurrentItem(source);
+  sidebar.show();
+  QCoreApplication::processEvents();
+
+  auto *folder = sidebar.findChild<QLabel *>(QStringLiteral("projectFolder"));
+  REQUIRE(folder != nullptr);
+  REQUIRE(folder->text() == QStringLiteral("приклади"));
+  auto *count = sidebar.findChild<QLabel *>(QStringLiteral("projectCount"));
+  REQUIRE(count != nullptr);
+  REQUIRE(count->text() == QStringLiteral("2"));
+
+  const QRect visual = list->visualItemRect(source);
+  const QImage image = list->viewport()->grab().toImage();
+  REQUIRE_FALSE(image.isNull());
+  REQUIRE(visual.isValid());
+  REQUIRE(visual.center().y() > 0);
+  REQUIRE(visual.center().y() < image.height());
+  const int sampleY = visual.center().y();
+  const QColor edge = image.pixelColor(1, sampleY);
+  const QColor wash = image.pixelColor(40, sampleY);
+  const auto channelNear = [](int left, int right) { return std::abs(left - right) <= 12; };
+  REQUIRE(channelNear(edge.red(), dark.base.red()));
+  REQUIRE(channelNear(edge.green(), dark.base.green()));
+  REQUIRE(channelNear(edge.blue(), dark.base.blue()));
+  const QColor below = image.pixelColor(1, image.height() - 2);
+  REQUIRE(channelNear(below.red(), dark.base.red()));
+  REQUIRE(channelNear(below.green(), dark.base.green()));
+  REQUIRE(channelNear(below.blue(), dark.base.blue()));
+  const int washGap = std::abs(wash.red() - edge.red()) + std::abs(wash.green() - edge.green()) +
+                      std::abs(wash.blue() - edge.blue());
+  REQUIRE(washGap > 12);
+  const int accentGap = std::abs(wash.red() - selection.background.red()) +
+                        std::abs(wash.green() - selection.background.green()) +
+                        std::abs(wash.blue() - selection.background.blue());
+  REQUIRE(accentGap > 40);
 }
 
 TEST_CASE("Line number gutter draws visible numbers and follows font size", "[gui]") {
@@ -189,6 +284,69 @@ TEST_CASE("Line number gutter draws visible numbers and follows font size", "[gu
   QCoreApplication::processEvents();
   REQUIRE(editor.lineNumberAreaWidth() > width);
   REQUIRE(gutter->width() == editor.lineNumberAreaWidth());
+}
+
+TEST_CASE("Breakpoints are set from the line-number gutter and sit beside the digits", "[gui]") {
+  qputenv("QT_QPA_PLATFORM", "offscreen");
+  int argc = 1;
+  char applicationName[] = "breakpoint-gutter";
+  char *argv[] = {applicationName, nullptr};
+  QApplication application(argc, argv);
+  CodeEditor editor;
+  editor.resize(480, 240);
+  editor.setPlainText(QStringLiteral("один\nдва\nтри"));
+  editor.show();
+  QCoreApplication::processEvents();
+  auto *gutter = editor.findChild<QWidget *>(QStringLiteral("lineNumberArea"));
+  REQUIRE(gutter != nullptr);
+  const int lineHeight = editor.fontMetrics().height();
+  int y = -1;
+  for (int probe = 0; probe < editor.viewport()->height(); ++probe) {
+    if (editor.lineAtViewportY(probe) == 2) {
+      y = probe;
+      break;
+    }
+  }
+  REQUIRE(y >= 0);
+  const QPoint gutterPoint(4, y);
+  QMouseEvent gutterPress(QEvent::MouseButtonPress, QPointF(gutterPoint),
+                          gutter->mapToGlobal(gutterPoint), Qt::LeftButton, Qt::LeftButton,
+                          Qt::NoModifier);
+  QApplication::sendEvent(gutter, &gutterPress);
+  REQUIRE(editor.breakpoints().contains(2));
+
+  const QPoint textPoint(2, y);
+  QMouseEvent textPress(QEvent::MouseButtonPress, QPointF(textPoint),
+                        editor.viewport()->mapToGlobal(textPoint), Qt::LeftButton, Qt::LeftButton,
+                        Qt::NoModifier);
+  QApplication::sendEvent(editor.viewport(), &textPress);
+  REQUIRE(editor.breakpoints().contains(2));
+  REQUIRE_FALSE(editor.breakpoints().contains(1));
+
+  editor.toggleBreakpoint(1);
+  gutter->update();
+  QCoreApplication::processEvents();
+  const QImage image = gutter->grab().toImage();
+  const int lane = editor.breakpointLaneWidth();
+  int markRight = -1;
+  const int rows = std::min(lineHeight, image.height());
+  for (int row = 0; row < rows; ++row) {
+    int consecutive = 0;
+    for (int column = 0; column < image.width(); ++column) {
+      const QColor pixel = image.pixelColor(column, row);
+      const bool mark = pixel.red() > 140 && pixel.green() < 80 && pixel.blue() < 80;
+      if (!mark) {
+        consecutive = 0;
+        continue;
+      }
+      ++consecutive;
+      if (consecutive >= 4) {
+        markRight = std::max(markRight, column);
+      }
+    }
+  }
+  REQUIRE(markRight >= 0);
+  REQUIRE(markRight < lane);
 }
 
 TEST_CASE("Editor completion uses engine declarations and preserves action parameters", "[gui]") {
@@ -414,7 +572,11 @@ TEST_CASE("Debug pause highlights the current source line", "[gui]") {
   REQUIRE(editor.textCursor().blockNumber() == 1);
   const auto selections = editor.extraSelections();
   REQUIRE_FALSE(selections.isEmpty());
-  REQUIRE(selections.back().format.background().color() == QColor(255, 214, 102));
+  const QColor base = editor.palette().color(QPalette::Base);
+  const QColor band = selections.back().format.background().color();
+  REQUIRE(band == debugBand(base));
+  REQUIRE(band != base);
+  REQUIRE(contrastRatio(editor.palette().color(QPalette::Text), band) >= 4.5);
   editor.setDebugLine(0);
   REQUIRE(editor.extraSelections().isEmpty());
 }
@@ -622,6 +784,166 @@ TEST_CASE("Highlighter distinguishes Latin letters in identifiers", "[gui]") {
                  QColor(4, 120, 87));
   requireColorAt(document, static_cast<int>(text.lastIndexOf(QStringLiteral("x y"))),
                  QColor(107, 114, 128));
+}
+
+TEST_CASE("Every theme keeps editor text, syntax and help readable", "[gui]") {
+  qputenv("QT_QPA_PLATFORM", "offscreen");
+  int argc = 1;
+  char applicationName[] = "contrast-test";
+  char *argv[] = {applicationName, nullptr};
+  QApplication application(argc, argv);
+
+  const std::pair<WindowThemeSettings, SyntaxHighlightSettings> pairs[] = {
+    {WindowThemeSettings{}, SyntaxHighlightSettings{}},
+    {darkThemePreset(), darkSyntaxPreset()},
+    {contrastThemePreset(), contrastSyntaxPreset()},
+  };
+  for (const auto &[theme, syntax] : pairs) {
+    const QColor ink = inkOn(theme.base, theme.text);
+    const QColor windowInk = inkOn(theme.window, theme.text);
+    const QColor buttonInk = inkOn(theme.button, theme.text);
+    const QColor band = debugBand(theme.base);
+    const QColor accent = debugAccent(theme.base);
+    const QColor code = codeSurface(theme.base);
+    const SelectionColors selection = readableSelection(theme.highlight, theme.highlightText);
+    REQUIRE(contrastRatio(ink, theme.base) >= 4.5);
+    REQUIRE(contrastRatio(theme.text, theme.window) >= 4.5);
+    REQUIRE(contrastRatio(theme.text, theme.base) >= 4.5);
+    REQUIRE(contrastRatio(theme.text, theme.button) >= 4.5);
+    REQUIRE(contrastRatio(windowInk, theme.window) >= 4.5);
+    REQUIRE(contrastRatio(buttonInk, theme.button) >= 4.5);
+    REQUIRE(contrastRatio(selection.text, selection.background) >= 4.5);
+    REQUIRE(contrastRatio(theme.highlightText, theme.highlight) >= 4.5);
+    REQUIRE(contrastRatio(ink, band) >= 4.5);
+    REQUIRE(contrastRatio(accent, theme.base) > 1.4);
+    REQUIRE(contrastRatio(inkOn(accent, ink), accent) >= 4.5);
+    REQUIRE(contrastRatio(mutedOn(theme.base, ink), theme.base) >= 4.5);
+    REQUIRE(contrastRatio(readableOn(QColor(176, 32, 32), theme.base), theme.base) >= 4.5);
+    for (const QColor color :
+         {syntax.keyword, syntax.string, syntax.comment, syntax.number, syntax.latin}) {
+      REQUIRE(contrastRatio(color, theme.base) >= 4.5);
+      REQUIRE(contrastRatio(color, code) >= 4.5);
+      REQUIRE(contrastRatio(color, band) >= 4.5);
+    }
+    LanguageHelp help;
+    help.resize(900, 640);
+    help.applyAppearance(theme, syntax);
+    help.show();
+    QApplication::processEvents();
+    auto *browser = help.findChild<QTextBrowser *>();
+    REQUIRE(browser != nullptr);
+    const QImage page = browser->grab().toImage();
+    REQUIRE(page.width() > 20);
+    REQUIRE(page.height() > 20);
+    const QColor painted = page.pixelColor(8, 8);
+    REQUIRE(contrastRatio(help.paragraphInk(), painted) >= 4.5);
+    REQUIRE(contrastRatio(help.paragraphInk(), theme.base) >= 4.5);
+    REQUIRE(help.pageHtml().contains(readableOn(syntax.keyword, code).name()));
+    REQUIRE(help.pageHtml().contains(code.name()));
+    if (theme.base.lightness() < 128) {
+      REQUIRE_FALSE(help.pageHtml().contains(QStringLiteral("background:#f8fafc")));
+      REQUIRE(painted.lightness() < 80);
+    } else {
+      REQUIRE(painted.lightness() > 180);
+    }
+    help.close();
+  }
+
+  const QColor adjusted = readableOn(QColor(29, 78, 216), QColor(30, 32, 36));
+  REQUIRE(contrastRatio(adjusted, QColor(30, 32, 36)) >= 4.5);
+  REQUIRE(adjusted != QColor(29, 78, 216));
+  const QColor contrastWindow = inkOn(QColor(0, 0, 0), QColor(0, 0, 0));
+  REQUIRE(contrastRatio(contrastWindow, QColor(0, 0, 0)) >= 4.5);
+}
+
+namespace {
+
+int contrastingPixels(const QImage &image, double minimum = 4.5) {
+  if (image.width() < 4 || image.height() < 4) {
+    return 0;
+  }
+  const QColor paper = image.pixelColor(1, 1);
+  int count = 0;
+  for (int y = 0; y < image.height(); ++y) {
+    for (int x = 0; x < image.width(); ++x) {
+      if (contrastRatio(image.pixelColor(x, y), paper) >= minimum) {
+        ++count;
+      }
+    }
+  }
+  return count;
+}
+
+} // namespace
+
+TEST_CASE("Contrast chrome keeps menu, toolbar and settings labels readable", "[gui]") {
+  qputenv("QT_QPA_PLATFORM", "offscreen");
+  int argc = 1;
+  char applicationName[] = "contrast-chrome";
+  char *argv[] = {applicationName, nullptr};
+  QApplication application(argc, argv);
+  QTemporaryDir directory;
+  REQUIRE(directory.isValid());
+  const QString path = directory.filePath(QStringLiteral("theme.ini"));
+  {
+    QSettings settings(path, QSettings::IniFormat);
+    saveWindowThemeSettings(settings, legacyContrastTheme());
+  }
+  {
+    QSettings settings(path, QSettings::IniFormat);
+    const WindowThemeSettings loaded = loadWindowThemeSettings(settings);
+    REQUIRE(loaded.window == contrastThemePreset().window);
+    REQUIRE(loaded.base == contrastThemePreset().base);
+    REQUIRE(loaded.text == contrastThemePreset().text);
+    REQUIRE(loaded.button == contrastThemePreset().button);
+  }
+
+  const WindowThemeSettings themes[] = {WindowThemeSettings{}, darkThemePreset(),
+                                        contrastThemePreset(), legacyContrastTheme()};
+  for (const WindowThemeSettings &theme : themes) {
+    const QPalette palette = paletteForTheme(theme, application.palette());
+    application.setPalette(palette);
+    application.setStyleSheet(chromeStyleSheetFor(palette));
+    QMainWindow window;
+    window.menuBar()->addMenu(QStringLiteral("Файл"));
+    auto *toolbar = window.addToolBar(QStringLiteral("main"));
+    toolbar->addAction(lucideIcon("file", window.palette()), QStringLiteral("Відкрити"));
+    window.resize(480, 160);
+    window.show();
+    QApplication::processEvents();
+    REQUIRE(contrastingPixels(window.menuBar()->grab().toImage()) > 20);
+    REQUIRE(contrastingPixels(toolbar->grab().toImage()) > 10);
+
+    EditorSettingsDialog dialog(defaultEditorFont(), contrastSyntaxPreset(), theme,
+                                IndentSettings{});
+    dialog.resize(640, 480);
+    auto *tabs = dialog.findChild<QTabWidget *>();
+    REQUIRE(tabs != nullptr);
+    tabs->setCurrentIndex(2);
+    dialog.show();
+    QApplication::processEvents();
+    QLabel *caption = nullptr;
+    for (QLabel *candidate : dialog.findChildren<QLabel *>()) {
+      if (candidate->text() == QStringLiteral("Вікно")) {
+        caption = candidate;
+      }
+    }
+    REQUIRE(caption != nullptr);
+    REQUIRE(caption->isVisible());
+    const QImage dialogImage = dialog.grab().toImage();
+    const QPoint captionOrigin = caption->mapTo(&dialog, QPoint(0, 0));
+    const QImage captionImage =
+      dialogImage.copy(QRect(captionOrigin, caption->size()).intersected(dialogImage.rect()));
+    REQUIRE(contrastingPixels(captionImage) > 12);
+    auto *themePreset = dialog.findChild<QComboBox *>(QStringLiteral("themePreset"));
+    REQUIRE(themePreset != nullptr);
+    if (theme.window == contrastThemePreset().window ||
+        theme.window == legacyContrastTheme().window) {
+      REQUIRE(themePreset->currentIndex() == 2);
+    }
+    dialog.close();
+    window.close();
+  }
 }
 
 TEST_CASE("Latin highlighting is readable on a dark editor background", "[gui]") {

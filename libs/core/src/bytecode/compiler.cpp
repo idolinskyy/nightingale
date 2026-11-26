@@ -179,7 +179,8 @@ public:
   Compiler(const std::vector<CompiledFunction> *previousFunctions,
            const std::vector<std::string> *previousGlobals,
            const std::vector<std::string> *previousFieldSymbols, bool echo,
-           std::string entryPath = {})
+           std::string entryPath = {}, const std::vector<RecordShape> *previousShapes = nullptr,
+           const std::vector<FieldName> *previousMethodNames = nullptr)
       : echo_(echo), entryPath_(std::move(entryPath)) {
     if (previousFunctions != nullptr) {
       program_.functions = *previousFunctions;
@@ -190,6 +191,12 @@ public:
     globalBindings_.resize(program_.globalNames.size());
     if (previousFieldSymbols != nullptr) {
       program_.fieldSymbols = *previousFieldSymbols;
+    }
+    if (previousShapes != nullptr) {
+      program_.shapes = *previousShapes;
+    }
+    if (previousMethodNames != nullptr) {
+      program_.methodNames = *previousMethodNames;
     }
     chunk_ = &program_.main;
   }
@@ -1873,7 +1880,7 @@ private:
   void hoistTemplate(const Stmt &statement) {
     const SpanScope span(currentSpan_, statement.span);
     const std::string key = nounKey(statement.name);
-    if (findShape(statement.name) >= 0) {
+    if (findShape(statement.name) != -1) {
       fail(statement.line, statement.column, "Шаблон «" + statement.name + "» уже оголошено.");
       return;
     }
@@ -1895,11 +1902,17 @@ private:
         }
       }
       const std::string methodKey = nounKey(method->name);
+      bool duplicate = false;
       for (const MethodRef &existing : shape.methods) {
         if (nounKey(existing.name) == methodKey) {
           fail(method->line, method->column,
                "Дія «" + method->name + "» у записі «" + statement.name + "» повторюється.");
+          duplicate = true;
+          break;
         }
+      }
+      if (duplicate) {
+        continue;
       }
       CompiledFunction function;
       function.name = method->name;
@@ -2193,6 +2206,11 @@ private:
       fail(expr.line, expr.column, "Очікувався список.");
       return;
     }
+    if (expr.text != "з'єднати" && expr.text != "номер" && expr.text != "містить" &&
+        expr.text != "унікальні" && expr.text != "обернути") {
+      fail(expr.line, expr.column, "Внутрішня помилка збору.");
+      return;
+    }
     if (expr.text == "з'єднати") {
       if (expr.kids.size() < 2) {
         fail(expr.line, expr.column, "Очікувався список.");
@@ -2224,7 +2242,9 @@ CompileResult compileSource(std::string_view source,
                             const std::vector<CompiledFunction> *previousFunctions,
                             const std::vector<std::string> *previousGlobals,
                             const std::vector<std::string> *previousFieldSymbols, bool echo,
-                            bool allowIncomplete, std::string_view entryPath) {
+                            bool allowIncomplete, std::string_view entryPath,
+                            const std::vector<RecordShape> *previousShapes,
+                            const std::vector<FieldName> *previousMethodNames) {
   const std::string entry = canonicalFilePath(entryPath);
   const ParseResult parsed = parse(source, allowIncomplete);
   if (parsed.incomplete) {
@@ -2240,7 +2260,8 @@ CompileResult compileSource(std::string_view source,
     }
     return result;
   }
-  Compiler compiler(previousFunctions, previousGlobals, previousFieldSymbols, echo, entry);
+  Compiler compiler(previousFunctions, previousGlobals, previousFieldSymbols, echo, entry,
+                    previousShapes, previousMethodNames);
   CompileResult result = compiler.compile(parsed.program);
   std::vector<Symbol> included = std::move(result.symbols);
   result.symbols = parsed.symbols;

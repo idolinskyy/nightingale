@@ -14,6 +14,7 @@
 #include <QKeyEvent>
 #include <QMouseEvent>
 #include <QPainter>
+#include <QPen>
 #include <QPlainTextEdit>
 #include <QResizeEvent>
 #include <QScrollBar>
@@ -36,6 +37,9 @@ public:
 
 protected:
   void paintEvent(QPaintEvent *event) override;
+  void mousePressEvent(QMouseEvent *event) override;
+  void mouseMoveEvent(QMouseEvent *event) override;
+  void leaveEvent(QEvent *event) override;
 
 private:
   CodeEditor *editor_;
@@ -94,12 +98,32 @@ public:
     return style;
   }
 
+  [[nodiscard]] int breakpointLaneWidth() const { return std::max(18, fontMetrics().height()); }
+
   [[nodiscard]] int lineNumberAreaWidth() const {
     int digits = 1;
     for (int lines = std::max(1, blockCount()); lines >= 10; lines /= 10) {
       ++digits;
     }
-    return 12 + fontMetrics().horizontalAdvance(QLatin1Char('9')) * digits;
+    return breakpointLaneWidth() + 6 + fontMetrics().horizontalAdvance(QLatin1Char('9')) * digits;
+  }
+
+  [[nodiscard]] int lineAtViewportY(int y) const {
+    const QTextCursor cursor = cursorForPosition(QPoint(0, y));
+    if (cursor.isNull() || !cursor.block().isValid()) {
+      return 0;
+    }
+    return cursor.blockNumber() + 1;
+  }
+
+  void toggleBreakpointAt(int y) { toggleBreakpoint(lineAtViewportY(y)); }
+
+  void setGutterHoverLine(int line) {
+    if (gutterHoverLine_ == line) {
+      return;
+    }
+    gutterHoverLine_ = line;
+    lineNumbers_->update();
   }
 
   [[nodiscard]] int sourcePosition(int line, int column) const {
@@ -167,7 +191,8 @@ public:
       selection.cursor.setPosition(start);
       selection.cursor.setPosition(end, QTextCursor::KeepAnchor);
       selection.format.setUnderlineStyle(QTextCharFormat::WaveUnderline);
-      selection.format.setUnderlineColor(QColor(200, 45, 45));
+      selection.format.setUnderlineColor(
+        readableOn(QColor(176, 32, 32), palette().color(QPalette::Base)));
       selections.push_back(selection);
     }
     if (debugLine_ > 0) {
@@ -176,7 +201,7 @@ public:
         QTextEdit::ExtraSelection selection;
         selection.cursor = QTextCursor(block);
         selection.cursor.movePosition(QTextCursor::EndOfBlock, QTextCursor::KeepAnchor);
-        selection.format.setBackground(QColor(255, 214, 102));
+        selection.format.setBackground(debugBand(palette().color(QPalette::Base)));
         selection.format.setProperty(QTextFormat::FullWidthSelection, true);
         selections.push_back(selection);
       }
@@ -292,12 +317,14 @@ public:
         const QString declaration = QStringLiteral("рядок %1, стовпець %2")
                                       .arg(resolved->declaration.startLine)
                                       .arg(resolved->declaration.startColumn);
+        const QColor note =
+          mutedOn(palette().color(QPalette::ToolTipBase), palette().color(QPalette::ToolTipText));
         return QStringLiteral(
                  "<div style='padding:6px'><table cellspacing='0' "
                  "cellpadding='3'><tr><td><b>%1</b></td><td>&nbsp;&nbsp;<b>%2</b></td></tr><tr><td "
                  "colspan='2' style='padding-top:4px'>%3</td></tr><tr><td colspan='2'><small "
-                 "style='color:#777'>Оголошення: %4</small></td></tr></table></div>")
-          .arg(name, kind.toHtmlEscaped(), details, declaration);
+                 "style='color:%5'>Оголошення: %4</small></td></tr></table></div>")
+          .arg(name, kind.toHtmlEscaped(), details, declaration, note.name());
       }
     }
 
@@ -554,6 +581,8 @@ public:
 
   [[nodiscard]] std::set<int> breakpoints() const { return breakpoints_; }
 
+  [[nodiscard]] bool hasBreakpoint(int line) const { return breakpoints_.contains(line); }
+
   void toggleBreakpoint(int line) {
     if (line < 1) {
       return;
@@ -571,17 +600,36 @@ public:
     int number = block.blockNumber();
     int top = qRound(blockBoundingGeometry(block).translated(contentOffset()).top());
     int bottom = top + qRound(blockBoundingRect(block).height());
-    painter.setPen(palette().color(QPalette::Text));
+    const QColor ink = palette().color(QPalette::Text);
+    const int lane = breakpointLaneWidth();
+    const int dot = std::min(10, std::max(8, lane - 8));
     while (block.isValid() && top <= event->rect().bottom()) {
       if (block.isVisible() && bottom >= event->rect().top()) {
-        if (breakpoints_.contains(number + 1)) {
-          painter.setBrush(QColor(190, 55, 55));
-          painter.setPen(Qt::NoPen);
-          painter.drawEllipse(QRect(3, top + (fontMetrics().height() - 8) / 2, 8, 8));
+        const bool debugHere = number + 1 == debugLine_;
+        const bool marked = breakpoints_.contains(number + 1);
+        QColor gutter = palette().color(QPalette::AlternateBase);
+        if (debugHere) {
+          gutter = debugAccent(palette().color(QPalette::Base));
+          painter.fillRect(0, top, lineNumbers_->width(), std::max(1, bottom - top), gutter);
         }
-        painter.setPen(palette().color(QPalette::Text));
-        painter.drawText(0, top, lineNumbers_->width() - 5, fontMetrics().height(), Qt::AlignRight,
-                         QString::number(number + 1));
+        painter.setPen(debugHere ? inkOn(gutter, ink) : ink);
+        painter.drawText(lane, top, lineNumbers_->width() - lane - 4, fontMetrics().height(),
+                         Qt::AlignRight, QString::number(number + 1));
+        if (marked || number + 1 == gutterHoverLine_) {
+          painter.save();
+          painter.setRenderHint(QPainter::Antialiasing);
+          const QColor mark = readableOn(QColor(176, 32, 32), gutter);
+          const QRect circle((lane - dot) / 2, top + (fontMetrics().height() - dot) / 2, dot, dot);
+          if (marked) {
+            painter.setPen(Qt::NoPen);
+            painter.setBrush(mark);
+          } else {
+            painter.setBrush(Qt::NoBrush);
+            painter.setPen(QPen(mark, 1));
+          }
+          painter.drawEllipse(circle);
+          painter.restore();
+        }
       }
       block = block.next();
       top = bottom;
@@ -711,14 +759,6 @@ protected:
   }
 
   void mousePressEvent(QMouseEvent *event) override {
-    if (event->button() == Qt::LeftButton && event->position().x() < lineNumberAreaWidth()) {
-      const QPoint textPosition(
-        std::max(0, static_cast<int>(event->position().x()) - lineNumberAreaWidth()),
-        static_cast<int>(event->position().y()));
-      const QTextCursor cursor = cursorForPosition(textPosition);
-      toggleBreakpoint(cursor.blockNumber() + 1);
-      return;
-    }
     QPlainTextEdit::mousePressEvent(event);
     if (event->button() == Qt::LeftButton) {
       const QString word = wordAt(viewport()->mapFromGlobal(event->globalPosition().toPoint()));
@@ -980,6 +1020,7 @@ private:
   std::vector<std::string> keywords_;
   QString tooltipSource_;
   std::set<int> breakpoints_;
+  int gutterHoverLine_ = 0;
   std::vector<ngl::core::Symbol> symbols_;
   std::vector<ngl::core::Diagnostic> diagnostics_;
   QStringList hoverLines_;
@@ -989,6 +1030,34 @@ private:
   bool indentAdjusting_ = false;
 };
 
-inline LineNumberArea::LineNumberArea(CodeEditor *editor) : QWidget(editor), editor_(editor) {}
+inline LineNumberArea::LineNumberArea(CodeEditor *editor) : QWidget(editor), editor_(editor) {
+  setMouseTracking(true);
+  setCursor(Qt::PointingHandCursor);
+}
 inline QSize LineNumberArea::sizeHint() const { return QSize(editor_->lineNumberAreaWidth(), 0); }
 inline void LineNumberArea::paintEvent(QPaintEvent *event) { editor_->paintLineNumbers(event); }
+inline void LineNumberArea::mousePressEvent(QMouseEvent *event) {
+  if (event->button() == Qt::LeftButton) {
+    editor_->toggleBreakpointAt(static_cast<int>(event->position().y()));
+    const int line = editor_->lineAtViewportY(static_cast<int>(event->position().y()));
+    QToolTip::showText(event->globalPosition().toPoint(),
+                       editor_->hasBreakpoint(line)
+                         ? QStringLiteral("Точка зупинки. Налагодження зупиниться тут.")
+                         : QStringLiteral("Поставити точку зупинки на цей рядок."),
+                       this);
+  }
+}
+inline void LineNumberArea::mouseMoveEvent(QMouseEvent *event) {
+  const int line = editor_->lineAtViewportY(static_cast<int>(event->position().y()));
+  editor_->setGutterHoverLine(line);
+  QToolTip::showText(event->globalPosition().toPoint(),
+                     editor_->hasBreakpoint(line)
+                       ? QStringLiteral("Точка зупинки. Налагодження зупиниться тут.")
+                       : QStringLiteral("Поставити точку зупинки на цей рядок."),
+                     this);
+}
+inline void LineNumberArea::leaveEvent(QEvent *event) {
+  QWidget::leaveEvent(event);
+  editor_->setGutterHoverLine(0);
+  QToolTip::hideText();
+}

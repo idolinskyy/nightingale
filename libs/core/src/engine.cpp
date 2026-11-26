@@ -14,6 +14,8 @@ struct Session::State {
   std::vector<CompiledFunction> functions;
   std::vector<std::string> globalNames;
   std::vector<std::string> fieldSymbols;
+  std::vector<RecordShape> shapes;
+  std::vector<FieldName> methodNames;
   std::vector<Value> globals;
   std::string buffer;
 };
@@ -191,8 +193,9 @@ RunResult Engine::evaluate(std::string_view line, Session &session, std::ostream
   if (state.buffer.empty() || state.buffer.back() != '\n') {
     state.buffer.push_back('\n');
   }
-  const CompileResult compiled = compileSource(state.buffer, &state.functions, &state.globalNames,
-                                               &state.fieldSymbols, true, true);
+  const CompileResult compiled =
+    compileSource(state.buffer, &state.functions, &state.globalNames, &state.fieldSymbols, true,
+                  true, {}, &state.shapes, &state.methodNames);
   if (compiled.incomplete) {
     return fromCompile(compiled);
   }
@@ -207,6 +210,8 @@ RunResult Engine::evaluate(std::string_view line, Session &session, std::ostream
   state.functions = compiled.program.functions;
   state.globalNames = compiled.program.globalNames;
   state.fieldSymbols = compiled.program.fieldSymbols;
+  state.shapes = compiled.program.shapes;
+  state.methodNames = compiled.program.methodNames;
   state.buffer.clear();
   return result;
 }

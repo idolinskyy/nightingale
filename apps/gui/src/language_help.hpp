@@ -2,13 +2,18 @@
 
 #include <core/lexer.hpp>
 
+#include "editor_settings.hpp"
+
 #include <QClipboard>
 #include <QDialog>
 #include <QGuiApplication>
 #include <QHash>
 #include <QLineEdit>
 #include <QSplitter>
+#include <QTextBlock>
 #include <QTextBrowser>
+#include <QTextCharFormat>
+#include <QTextLayout>
 #include <QTreeWidget>
 #include <QVBoxLayout>
 
@@ -32,7 +37,6 @@ public:
 
     browser_ = new QTextBrowser(this);
     browser_->setOpenLinks(false);
-    browser_->setHtml(decorateExamples(helpHtml()));
     connect(browser_, &QTextBrowser::anchorClicked, this, [this](const QUrl &url) {
       const QString fragment = url.fragment();
       if (fragment.startsWith(QStringLiteral("copy-"))) {
@@ -88,6 +92,63 @@ public:
     auto *layout = new QVBoxLayout(this);
     layout->addWidget(search_);
     layout->addWidget(split);
+    applyAppearance(WindowThemeSettings{}, SyntaxHighlightSettings{});
+  }
+
+  void applyAppearance(const WindowThemeSettings &theme, const SyntaxHighlightSettings &syntax) {
+    const QColor page = theme.base;
+    const QColor ink = inkOn(page, theme.text);
+    const QColor code = codeSurface(page);
+    const QColor link = readableOn(syntax.keyword, page);
+    pageColor_ = page.name();
+    inkColor_ = ink.name();
+    codeColor_ = code.name();
+    linkColor_ = link.name();
+    keywordColor_ = readableOn(syntax.keyword, code).name();
+    stringColor_ = readableOn(syntax.string, code).name();
+    commentColor_ = readableOn(syntax.comment, code).name();
+    numberColor_ = readableOn(syntax.number, code).name();
+    keywordBold_ = syntax.keywordBold;
+    commentItalic_ = syntax.commentItalic;
+
+    QPalette palette = browser_->palette();
+    palette.setColor(QPalette::Base, page);
+    palette.setColor(QPalette::Text, ink);
+    palette.setColor(QPalette::Window, page);
+    palette.setColor(QPalette::WindowText, ink);
+    palette.setColor(QPalette::Link, link);
+    palette.setColor(QPalette::LinkVisited, link);
+    browser_->setPalette(palette);
+    const QString sheet =
+      QStringLiteral("body, p, li, h1, h2, h3 { color: %1; background-color: %2; }"
+                     "a { color: %3; }"
+                     "code, pre { color: %1; background-color: %4; }")
+        .arg(inkColor_, pageColor_, linkColor_, codeColor_);
+    browser_->document()->setDefaultStyleSheet(sheet);
+    const QString topic = currentTopic_;
+    browser_->setHtml(QStringLiteral("<body style=\"color:%1;background-color:%2\">%3</body>")
+                        .arg(inkColor_, pageColor_, decorateExamples(helpHtml())));
+    if (!topic.isEmpty() && topic != QStringLiteral("search")) {
+      showAnchor(topic);
+    }
+  }
+
+  [[nodiscard]] QColor paragraphInk() const {
+    for (QTextBlock block = browser_->document()->begin(); block.isValid(); block = block.next()) {
+      if (block.text().trimmed().isEmpty()) {
+        continue;
+      }
+      const QBrush brush = block.charFormat().foreground();
+      if (brush.style() != Qt::NoBrush) {
+        return brush.color();
+      }
+      for (const QTextLayout::FormatRange &range : block.layout()->formats()) {
+        if (range.format.foreground().style() != Qt::NoBrush) {
+          return range.format.foreground().color();
+        }
+      }
+    }
+    return browser_->palette().color(QPalette::Text);
   }
 
   void showTopic(const QString &query) {
@@ -285,9 +346,12 @@ private:
       }
       const auto index = static_cast<int>(examples_.size());
       examples_.push_back(plain);
-      result += QStringLiteral("<p style=\"margin:0 0 4px 0\"><a href=\"#copy-%1\">Копіювати</a></p>"
-                               "<pre style=\"font-family:monospace;background:#f8fafc;padding:8px\">")
-                  .arg(index);
+      result +=
+        QStringLiteral(
+          "<p style=\"margin:0 0 4px 0\"><a href=\"#copy-%1\" style=\"color:%2\">Копіювати</a></p>"
+          "<pre style=\"font-family:monospace;background:%3;color:%4;padding:8px\">")
+          .arg(index)
+          .arg(linkColor_, codeColor_, inkColor_);
       result += highlightSource(plain);
       result += QStringLiteral("</pre>");
       cursor = end + 6;
@@ -295,7 +359,7 @@ private:
     return result;
   }
 
-  [[nodiscard]] static QString highlightSource(const QString &source) {
+  [[nodiscard]] QString highlightSource(const QString &source) const {
     const auto lexed = ngl::core::lex(source.toStdString());
     const QStringList rows = source.split(QLatin1Char('\n'));
     QString html;
@@ -318,11 +382,11 @@ private:
         }
         QString color;
         if (token.kind == ngl::core::TokenKind::String) {
-          color = QStringLiteral("#047857");
+          color = stringColor_;
         } else if (token.kind == ngl::core::TokenKind::Number) {
-          color = QStringLiteral("#c2410c");
+          color = numberColor_;
         } else if (ngl::core::isHighlightWord(token.text)) {
-          color = QStringLiteral("#1d4ed8");
+          color = keywordColor_;
         }
         if (!color.isEmpty()) {
           paint(token.column - 1, token.endColumn - 1, color);
@@ -336,7 +400,7 @@ private:
         }
       }
       if (comment >= 0) {
-        paint(comment, static_cast<int>(points.size()), QStringLiteral("#6b7280"));
+        paint(comment, static_cast<int>(points.size()), commentColor_);
       }
       QString open;
       for (int index = 0; index < points.size(); ++index) {
@@ -346,7 +410,7 @@ private:
           }
           open = colors.at(index);
           if (!open.isEmpty()) {
-            html += QStringLiteral("<span style=\"color:%1\">").arg(open);
+            html += spanFor(open);
           }
         }
         html += escapeChar(static_cast<char32_t>(points.at(index)));
@@ -356,6 +420,17 @@ private:
       }
     }
     return html;
+  }
+
+  [[nodiscard]] QString spanFor(const QString &color) const {
+    QString style = QStringLiteral("color:%1").arg(color);
+    if (keywordBold_ && color == keywordColor_) {
+      style += QStringLiteral(";font-weight:700");
+    }
+    if (commentItalic_ && color == commentColor_) {
+      style += QStringLiteral(";font-style:italic");
+    }
+    return QStringLiteral("<span style=\"%1\">").arg(style);
   }
 
   [[nodiscard]] static QString escapeChar(char32_t code) {
@@ -653,4 +728,14 @@ Enter ставить новий рядок на рівень блоку. Tab д�
   QTextBrowser *browser_ = nullptr;
   QString currentTopic_;
   std::vector<QString> examples_;
+  QString pageColor_ = QStringLiteral("#ffffff");
+  QString inkColor_ = QStringLiteral("#23262a");
+  QString codeColor_ = QStringLiteral("#f8fafc");
+  QString linkColor_ = QStringLiteral("#1d4ed8");
+  QString keywordColor_ = QStringLiteral("#1d4ed8");
+  QString stringColor_ = QStringLiteral("#047857");
+  QString commentColor_ = QStringLiteral("#6b7280");
+  QString numberColor_ = QStringLiteral("#c2410c");
+  bool keywordBold_ = true;
+  bool commentItalic_ = true;
 };

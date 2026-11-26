@@ -1545,7 +1545,7 @@ private:
     if (!requireList(instruction, list)) {
       return;
     }
-    const auto &items = *list.list;
+    const std::vector<Value> items = *list.list;
     const auto arity = instruction.b & kCallbackArityMask;
     if (instruction.op == Op::ListReverse) {
       std::vector<Value> copy(items.rbegin(), items.rend());
