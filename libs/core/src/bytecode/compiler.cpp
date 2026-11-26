@@ -681,9 +681,6 @@ private:
       return Binding{BindingKind::Native, static_cast<std::uint32_t>(NativeId::Sqrt), 1,
                      "квадратний-корінь"};
     }
-    if (matchesExact("корінь") || key == nounKey("корінь")) {
-      return Binding{BindingKind::Native, static_cast<std::uint32_t>(NativeId::Sqrt), 1, "корінь"};
-    }
     if (matchesExact("мінімум") || key == nounKey("мінімум")) {
       return Binding{BindingKind::Native, static_cast<std::uint32_t>(NativeId::Min), 2, "мінімум"};
     }
@@ -720,15 +717,23 @@ private:
       int arity;
     };
     static constexpr NativeEntry entries[] = {
-      {"довжина", NativeId::Length, 1},      {"прочитати", NativeId::Read, 0},
-      {"кількість", NativeId::Count, 1},     {"текст", NativeId::Text, 1},
-      {"число", NativeId::Number, 1},        {"округлити", NativeId::Round, 1},
-      {"остача", NativeId::Remainder, 2},    {"модуль", NativeId::Abs, 1},
-      {"записати", NativeId::AppendFile, 2}, {"зараз", NativeId::Now, 0},
-      {"корінь", NativeId::Sqrt, 1},         {"мінімум", NativeId::Min, 2},
-      {"максимум", NativeId::Max, 2},        {"донизу", NativeId::Floor, 1},
-      {"догори", NativeId::Ceil, 1},         {"пі", NativeId::Pi, 0},
-      {"випадкове", NativeId::Random, 0},    {"сіяти", NativeId::Seed, 1},
+      {"довжина", NativeId::Length, 1},
+      {"прочитати", NativeId::Read, 0},
+      {"кількість", NativeId::Count, 1},
+      {"текст", NativeId::Text, 1},
+      {"число", NativeId::Number, 1},
+      {"округлити", NativeId::Round, 1},
+      {"остача", NativeId::Remainder, 2},
+      {"модуль", NativeId::Abs, 1},
+      {"записати", NativeId::AppendFile, 2},
+      {"зараз", NativeId::Now, 0},
+      {"мінімум", NativeId::Min, 2},
+      {"максимум", NativeId::Max, 2},
+      {"донизу", NativeId::Floor, 1},
+      {"догори", NativeId::Ceil, 1},
+      {"пі", NativeId::Pi, 0},
+      {"випадкове", NativeId::Random, 0},
+      {"сіяти", NativeId::Seed, 1},
     };
     const auto stems = names_.stems(name);
     if (stems.empty()) {

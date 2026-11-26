@@ -1734,7 +1734,7 @@ TEST_CASE("List element assignment and square root") {
 нехай числа це список з 1 та 2.
 нехай елемент 2 у числах це елемент.
 написати елемент 2 у числах.
-написати корінь з 9.
+написати квадратний-корінь з 9.
 нехай матриця це список з (список з 1 та 2) та (список з 3 та 4).
 нехай елемент 1 у (елемент 2 у матриці) це 9.
 написати елемент 1 у (елемент 2 у матриці).
@@ -1743,10 +1743,15 @@ TEST_CASE("List element assignment and square root") {
   REQUIRE(stream.str() == "4\n3\n9\n");
 
   std::ostringstream negative;
-  const auto root = engine.run("написати корінь з -4.", negative);
+  const auto root = engine.run("написати квадратний-корінь з -4.", negative);
   REQUIRE(root.status == ngl::core::RunStatus::Error);
   REQUIRE_FALSE(root.diagnostics.empty());
   REQUIRE(root.diagnostics.front().message.find("корінь") != std::string::npos);
+
+  std::ostringstream retired;
+  const auto oldName = engine.run("написати корінь з 9.", retired);
+  REQUIRE(oldName.status == ngl::core::RunStatus::Error);
+  REQUIRE(oldName.diagnostics.front().message.find("Невідоме") != std::string::npos);
 }
 
 TEST_CASE("Named action arguments and extra math") {
@@ -1759,7 +1764,6 @@ TEST_CASE("Named action arguments and extra math") {
 написати площа з висотою = 3 та шириною = 2.
 написати площа з ширина = 2 та висота = 3.
 написати квадратний-корінь з 9.
-написати корінь з 9.
 написати мінімум з 4 та -3.
 написати максимум з 4 та -3.
 написати донизу з -1.2.
@@ -1774,7 +1778,7 @@ TEST_CASE("Named action arguments and extra math") {
   std::ostringstream again;
   REQUIRE(engine.run(source, again).status == ngl::core::RunStatus::Ok);
   REQUIRE(stream.str() == again.str());
-  const std::string prefix = "23\n23\n23\n3\n3\n-3\n4\n-2\n4\n";
+  const std::string prefix = "23\n23\n23\n3\n-3\n4\n-2\n4\n";
   REQUIRE(stream.str().starts_with(prefix));
   REQUIRE(stream.str().ends_with("пі\n"));
   const auto value = std::stoi(stream.str().substr(prefix.size()));

@@ -270,7 +270,7 @@ is no sandbox.
 
 `зараз` returns local system date and time as `YYYY-MM-DD HH:MM:SS` in the
 system time zone. Math actions include `округлити з 2.5`,
-`модуль з (число «-3.5»)`, `квадратний-корінь з 9` (the short name `корінь`),
+`модуль з (число «-3.5»)`, `квадратний-корінь з 9`,
 `остача з 7 та 3`, `мінімум з -2 та 5`, `максимум з -2 та 5`,
 `донизу з -1.2`, and `догори з 3.2`. `пі` takes no arguments.
 `сіяти з 1.` seeds the random numbers of this run.
@@ -279,7 +279,7 @@ and `випадкове` alone returns a fraction from 0 up to but not including
 Rounding halves goes away from zero; the remainder has the dividend's sign.
 A zero divisor, a negative square-root argument, a non-integer or reversed
 random bound, or an incorrect argument type is an error. Unary
-`округлити`, `модуль`, `корінь`, `квадратний-корінь`, `донизу`, `догори`, and
+`округлити`, `модуль`, `квадратний-корінь`, `донизу`, `догори`, and
 `сіяти` also work without `з`.
 `нехай елемент 2 у числах це 9.` writes a list element. `нехай елемент це 4.`
 remains a name declaration. Name forms not matched by the previous rules may be recognized

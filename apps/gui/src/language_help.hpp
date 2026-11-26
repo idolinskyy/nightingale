@@ -198,7 +198,6 @@ private:
       {QStringLiteral("текст"), QStringLiteral("types")},
       {QStringLiteral("число"), QStringLiteral("types")},
       {QStringLiteral("округлити"), QStringLiteral("operators")},
-      {QStringLiteral("корінь"), QStringLiteral("operators")},
       {QStringLiteral("квадратний-корінь"), QStringLiteral("operators")},
       {QStringLiteral("мінімум"), QStringLiteral("operators")},
       {QStringLiteral("максимум"), QStringLiteral("operators")},
@@ -337,7 +336,7 @@ private:
 Дію можна оголосити нижче за виклик у тому самому тексті.</p>
 <p>Вбудовані дії: <code>кількість</code> і <code>довжина</code> для списку, тексту й запису;
 <code>текст</code>; <code>число</code>; <code>округлити</code>; <code>остача</code>;
-<code>модуль</code>; <code>корінь</code> і <code>квадратний-корінь</code>;
+<code>модуль</code>; <code>квадратний-корінь</code>;
 <code>мінімум</code>; <code>максимум</code>; <code>донизу</code>; <code>догори</code>;
 <code>пі</code>; <code>сіяти</code>; <code>випадкове</code>;
 <code>прочитати файл</code>; <code>записати</code>; <code>зараз</code>.</p>
@@ -369,7 +368,7 @@ private:
 <li><code>*</code> <code>помножити на</code>, <code>/</code> <code>поділити на</code> і <code>%</code> <code>остача</code></li>
 <li><code>**</code> — степінь, праворуч: <code>2 ** 3 ** 2</code> це <code>2 ** (3 ** 2)</code>, тобто 512</li>
 </ol>
-<p><code>квадратний-корінь</code> і коротша назва <code>корінь</code> беруть невід'ємне число.
+<p><code>квадратний-корінь</code> бере невід'ємне число.
 <code>мінімум</code> і <code>максимум</code> порівнюють два числа.
 <code>донизу</code> відкидає дробову частину в бік менших чисел, <code>догори</code> — у бік більших.
 <code>пі</code> не має аргументів. <code>сіяти з 1.</code> задає початок випадкових чисел для цього запуску,

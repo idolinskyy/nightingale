@@ -668,8 +668,8 @@ private:
         return call;
       }
       if ((nounKey(name.text) == lengthKey() || folded == "модуль" || folded == "округлити" ||
-           folded == "корінь" || folded == "квадратний-корінь" || folded == "донизу" ||
-           folded == "догори" || folded == "сіяти") &&
+           folded == "квадратний-корінь" || folded == "донизу" || folded == "догори" ||
+           folded == "сіяти") &&
           startsExpression()) {
         auto call = makeExpr(ExprKind::Call, name);
         call->text = name.text;

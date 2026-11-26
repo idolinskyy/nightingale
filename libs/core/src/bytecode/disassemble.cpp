@@ -156,7 +156,7 @@ namespace {
       : instruction.a == static_cast<std::uint32_t>(NativeId::ReadFile)   ? "прочитати файл"
       : instruction.a == static_cast<std::uint32_t>(NativeId::AppendFile) ? "записати"
       : instruction.a == static_cast<std::uint32_t>(NativeId::Now)        ? "зараз"
-      : instruction.a == static_cast<std::uint32_t>(NativeId::Sqrt)       ? "корінь"
+      : instruction.a == static_cast<std::uint32_t>(NativeId::Sqrt)       ? "квадратний-корінь"
       : instruction.a == static_cast<std::uint32_t>(NativeId::Min)        ? "мінімум"
       : instruction.a == static_cast<std::uint32_t>(NativeId::Max)        ? "максимум"
       : instruction.a == static_cast<std::uint32_t>(NativeId::Floor)      ? "донизу"
