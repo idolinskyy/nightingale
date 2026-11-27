@@ -9,6 +9,8 @@ Nightingale (Соловей) is a programming language of Ukrainian sentences, p
 написати «Привіт, », ім'я, «!».
 ```
 
+<img width="1919" height="1044" alt="image" src="https://github.com/user-attachments/assets/5e90899d-c62f-4cda-b1ea-2435e649727f" />
+
 One build produces three programs:
 
 | File | Role |
