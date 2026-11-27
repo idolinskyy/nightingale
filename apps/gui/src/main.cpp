@@ -50,7 +50,6 @@
 #include <QTextBlock>
 #include <QTimer>
 #include <QToolBar>
-#include <QToolButton>
 #include <QTreeWidget>
 #include <QVBoxLayout>
 
@@ -435,14 +434,6 @@ public:
     toolbar->addAction(debugContinueAction_);
     toolbar->addAction(debugStepAction_);
     toolbar->addAction(debugIntoAction_);
-    const auto labelBesideIcon = [toolbar](QAction *action) {
-      if (auto *button = qobject_cast<QToolButton *>(toolbar->widgetForAction(action))) {
-        button->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
-      }
-    };
-    labelBesideIcon(runAction_);
-    labelBesideIcon(stopAction_);
-    labelBesideIcon(debugRunAction_);
 
     searchBar_ = addToolBar(QStringLiteral("Пошук"));
     searchBar_->setToolButtonStyle(Qt::ToolButtonIconOnly);
@@ -875,14 +866,15 @@ private:
 
   void assignIcon(QAction *action, const char *name) {
     action->setProperty("lucide", QString::fromLatin1(name));
-    action->setIcon(lucideIcon(name, palette()));
+    action->setIcon(lucideIcon(name, QApplication::palette()));
   }
 
   void refreshActionIcons() {
+    const QPalette colors = QApplication::palette();
     for (QAction *action : findChildren<QAction *>()) {
       const QByteArray name = action->property("lucide").toString().toLatin1();
       if (!name.isEmpty()) {
-        action->setIcon(lucideIcon(name.constData(), palette()));
+        action->setIcon(lucideIcon(name.constData(), colors));
       }
     }
   }
