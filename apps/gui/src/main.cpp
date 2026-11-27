@@ -6,6 +6,7 @@
 #include "language_help.hpp"
 #include "library_examples.hpp"
 #include "line_highlighter.hpp"
+#include "live_input.hpp"
 #include "recent_files.hpp"
 #include "run_program.hpp"
 #include "source_checker.hpp"
@@ -20,6 +21,7 @@
 #include <QFileInfo>
 #include <QFont>
 #include <QFutureWatcher>
+#include <QKeyEvent>
 #include <QKeySequence>
 #include <QLabel>
 #include <QLineEdit>
@@ -41,6 +43,7 @@
 
 #include <atomic>
 #include <condition_variable>
+#include <istream>
 #include <memory>
 #include <mutex>
 #include <sstream>
@@ -63,6 +66,9 @@ struct SharedRun {
   ngl::core::DebugCommand debugCommand = ngl::core::DebugCommand::Continue;
   ngl::core::DebugSnapshot debugSnapshot;
   std::condition_variable debugCondition;
+  std::shared_ptr<LiveInput> liveInput;
+  std::unique_ptr<LiveInputBuf> inputBuf;
+  std::unique_ptr<std::istream> inputStream;
 };
 
 class SharedBuf : public std::streambuf {
@@ -167,6 +173,7 @@ public:
     input_->setPlaceholderText(QStringLiteral("Введення"));
     input_->setFont(defaultEditorFont());
     input_->setFixedHeight(72);
+    input_->installEventFilter(this);
     outputLayout->addWidget(input_);
 
     bottomTabs_ = new QTabWidget(this);
@@ -406,6 +413,21 @@ public:
   }
 
 protected:
+  bool eventFilter(QObject *watched, QEvent *event) override {
+    if (watched == input_ && event->type() == QEvent::KeyPress && running_) {
+      const auto *key = static_cast<const QKeyEvent *>(event);
+      const bool plainEnter =
+        (key->key() == Qt::Key_Return || key->key() == Qt::Key_Enter) &&
+        (key->modifiers() & (Qt::ShiftModifier | Qt::ControlModifier | Qt::AltModifier)) ==
+          Qt::NoModifier;
+      if (plainEnter) {
+        submitLiveInput();
+        return true;
+      }
+    }
+    return QMainWindow::eventFilter(watched, event);
+  }
+
   void closeEvent(QCloseEvent *event) override {
     for (int index = 0; editors_ != nullptr && index < editors_->count(); ++index) {
       editors_->setCurrentIndex(index);
@@ -944,6 +966,9 @@ private:
       shared->debugCommandHandled = true;
       shared->debugPaused = false;
     }
+    if (shared->liveInput) {
+      sealLiveInput(*shared->liveInput);
+    }
     shared->debugCondition.notify_all();
   }
 
@@ -1292,7 +1317,32 @@ private:
 
   void stopDebug(ngl::core::DebugCommand) {
     stop_.store(true);
+    if (shared_ && shared_->liveInput) {
+      sealLiveInput(*shared_->liveInput);
+    }
     sendDebugCommand(ngl::core::DebugCommand::Stop);
+  }
+
+  void armLiveInput(const std::string &preload) {
+    shared_->liveInput = std::make_shared<LiveInput>();
+    shared_->inputBuf = std::make_unique<LiveInputBuf>(shared_->liveInput);
+    if (!preload.empty()) {
+      appendLiveLines(*shared_->liveInput, preload);
+    }
+    shared_->inputStream = std::make_unique<std::istream>(shared_->inputBuf.get());
+    input_->clear();
+    input_->setPlaceholderText(QStringLiteral("Введення"));
+    inputPrompted_ = false;
+  }
+
+  void submitLiveInput() {
+    const auto shared = shared_;
+    if (!shared || !shared->liveInput || !running_) {
+      return;
+    }
+    const std::string text = input_->toPlainText().toStdString();
+    input_->clear();
+    appendLiveLines(*shared->liveInput, text);
   }
 
   void assembleProgram() {
@@ -1421,8 +1471,8 @@ private:
     statusLabel_->setText(QStringLiteral("Налагодження…"));
 
     const std::string source = page_->editor->toPlainText().toStdString();
-    const std::string input = input_->toPlainText().toStdString();
     const std::string entry = entryPath();
+    armLiveInput(input_->toPlainText().toStdString());
     ngl::core::DebugOptions options;
     for (const int line : page_->editor->breakpoints()) {
       options.breakpoints.push_back(line);
@@ -1430,8 +1480,7 @@ private:
     options.stopOnStart = options.breakpoints.empty();
     auto shared = shared_;
     timer_->start();
-    worker_ = std::thread([shared, source, input, options, entry, this] {
-      std::istringstream inputStream(input);
+    worker_ = std::thread([shared, source, options, entry, this] {
       SharedBuf buffer(shared);
       std::ostream stream(&buffer);
       ngl::core::Engine engine;
@@ -1456,7 +1505,7 @@ private:
           shared->debugPaused = false;
           return command;
         },
-        &stop_, &inputStream, entry);
+        &stop_, shared->inputStream.get(), entry);
       std::lock_guard<std::mutex> lock(shared->mutex);
       shared->diagnostics = result.diagnostics;
       shared->status = result.status;
@@ -1481,19 +1530,19 @@ private:
     setExecutionUi(true, false);
     statusLabel_->setText(QStringLiteral("Виконується…"));
     const std::string source = page_->editor->toPlainText().toStdString();
-    const std::string input = input_->toPlainText().toStdString();
     const std::string entry = entryPath();
     const bool bytecode = page_->bytecode;
     const std::string bytes = page_->bytes;
+    armLiveInput(input_->toPlainText().toStdString());
     auto shared = shared_;
     timer_->start();
-    worker_ = std::thread([shared, source, input, entry, bytecode, bytes, this] {
+    worker_ = std::thread([shared, source, entry, bytecode, bytes, this] {
       SharedBuf buffer(shared);
       std::ostream stream(&buffer);
-      std::istringstream inputStream(input);
       ngl::core::Engine engine;
-      const auto result = bytecode ? engine.runBytecode(bytes, stream, &stop_, &inputStream)
-                                   : runEditorProgram(source, input, stream, &stop_, entry);
+      const auto result = bytecode
+                            ? engine.runBytecode(bytes, stream, &stop_, shared->inputStream.get())
+                            : engine.run(source, stream, &stop_, shared->inputStream.get(), entry);
       std::lock_guard<std::mutex> lock(shared->mutex);
       shared->diagnostics = result.diagnostics;
       shared->status = result.status;
@@ -1543,6 +1592,27 @@ private:
           QStringLiteral("Пауза у %1, рядок %2")
             .arg(QFileInfo(QString::fromStdString(debugSnapshot.path)).fileName())
             .arg(debugSnapshot.line));
+      }
+    }
+    bool inputWaiting = false;
+    if (shared->liveInput) {
+      std::lock_guard<std::mutex> lock(shared->liveInput->mutex);
+      inputWaiting = shared->liveInput->waiting && !shared->liveInput->closed;
+    }
+    if (!done && !debugPaused && inputWaiting) {
+      if (!inputPrompted_) {
+        inputPrompted_ = true;
+        input_->setPlaceholderText(QStringLiteral("Наступний рядок. Enter надсилає."));
+        bottomTabs_->setCurrentIndex(0);
+        input_->setFocus();
+        statusLabel_->setText(QStringLiteral("Очікує введення"));
+      }
+    } else if (inputPrompted_) {
+      inputPrompted_ = false;
+      input_->setPlaceholderText(QStringLiteral("Введення"));
+      if (!done && !debugPaused) {
+        statusLabel_->setText(debugging_ ? QStringLiteral("Налагодження…")
+                                         : QStringLiteral("Виконується…"));
       }
     }
     if (!done) {
@@ -1719,6 +1789,7 @@ private:
   bool loading_ = false;
   bool running_ = false;
   bool debugging_ = false;
+  bool inputPrompted_ = false;
   std::string shownOutput_;
   std::atomic<bool> stop_{false};
   std::shared_ptr<SharedRun> shared_;

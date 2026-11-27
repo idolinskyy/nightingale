@@ -333,12 +333,13 @@ example, after `нехай число це 7.`, standalone `число` yields `
 list that moves the cursor to the reported line. “Файл → Відкрити теку” shows the `.слв` and `.слвб` files in that folder; opening one file lists the others beside the editor. Run starts from the current file, and an error in another file opens it and places the cursor. The editor checks changed text
 without executing it and updates the error list. The window starts with the
 language features example. “Файл → Приклади” opens the rest of the library in
-`examples`: arithmetic with signs, a quadratic equation, Gaussian elimination, logic, loops, actions, a shape library,
+`examples`: the dungeon game «Підземелля», arithmetic with signs, a quadratic equation, Gaussian elimination, logic, loops, actions, a shape library,
 a program that includes that library, lists, records, methods, filtering, text, and input.
 `packaging/linux/bundle.sh` packs `nightingale`, `nightingale-gui`, the Qt libraries, and the platform plugins together. Hunspell stays a system library.
 A file or example just opened is not marked modified until the text
 actually differs from what was loaded. The open dialog and the folder list show `*.слв` and `*.слвб` files. Each open file has its own tab. Under the output pane there is an input field. Its
-lines are the stream for `прочитати`; an empty field and the end of that stream
+lines are the stream for `прочитати`. Lines written before the run are read first; then the window waits, and Enter
+sends the next line. An empty Enter, and the end of the stream in the console,
 yield empty text. A direct `нехай число це прочитати` still becomes a number,
 and `нехай прапор це прочитати` a boolean, because the compiler records that
 mode. A larger expression keeps the line as text.

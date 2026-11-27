@@ -10,6 +10,7 @@ struct LibraryExample {
 };
 
 inline constexpr LibraryExample kLibraryExamples[] = {
+  {"Підземелля", "підземелля.слв"},
   {"Привітання", "привітання.слв"},
   {"Чек", "чек.слв"},
   {"Бюджет", "бюджет.слв"},

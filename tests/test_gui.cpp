@@ -4,6 +4,7 @@
 #include "../apps/gui/src/language_help.hpp"
 #include "../apps/gui/src/library_examples.hpp"
 #include "../apps/gui/src/line_highlighter.hpp"
+#include "../apps/gui/src/live_input.hpp"
 #include "../apps/gui/src/recent_files.hpp"
 #include "../apps/gui/src/run_program.hpp"
 #include "../apps/gui/src/source_checker.hpp"
@@ -40,7 +41,10 @@
 
 #include <algorithm>
 #include <cstdlib>
+#include <memory>
+#include <sstream>
 #include <stdexcept>
+#include <thread>
 #include <utility>
 
 namespace {
@@ -1311,6 +1315,44 @@ TEST_CASE("Editor runs use a separate input snapshot", "[gui]") {
   result = runEditorProgram(source, "", output, nullptr);
   REQUIRE(result.status == ngl::core::RunStatus::Ok);
   REQUIRE(output.str() == "\n\n\n");
+}
+
+TEST_CASE("Live input reads prepared lines and then a line sent while waiting", "[gui]") {
+  auto live = std::make_shared<LiveInput>();
+  LiveInputBuf buffer(live);
+  appendLiveLines(*live, "Перший");
+  std::istream input(&buffer);
+  std::ostringstream output;
+  std::thread feeder([&live] {
+    std::unique_lock<std::mutex> lock(live->mutex);
+    live->condition.wait(lock, [&live] { return live->waiting || live->closed; });
+    lock.unlock();
+    appendLiveLines(*live, "Другий");
+  });
+  ngl::core::Engine engine;
+  const auto result =
+    engine.run("написати прочитати.\nнаписати прочитати.\n", output, nullptr, &input);
+  feeder.join();
+  REQUIRE(result.status == ngl::core::RunStatus::Ok);
+  REQUIRE(output.str() == "Перший\nДругий\n");
+}
+
+TEST_CASE("Sealing live input ends a waiting read with an empty line", "[gui]") {
+  auto live = std::make_shared<LiveInput>();
+  LiveInputBuf buffer(live);
+  std::istream input(&buffer);
+  std::ostringstream output;
+  std::thread sealer([&live] {
+    std::unique_lock<std::mutex> lock(live->mutex);
+    live->condition.wait(lock, [&live] { return live->waiting || live->closed; });
+    lock.unlock();
+    sealLiveInput(*live);
+  });
+  ngl::core::Engine engine;
+  const auto result = engine.run("написати прочитати.\n", output, nullptr, &input);
+  sealer.join();
+  REQUIRE(result.status == ngl::core::RunStatus::Ok);
+  REQUIRE(output.str() == "\n");
 }
 
 TEST_CASE("Editor indents a new line and a closing word", "[gui]") {
