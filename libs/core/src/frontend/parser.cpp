@@ -231,6 +231,61 @@ private:
     return statement;
   }
 
+  StmtPtr parsePen() {
+    if (!isName()) {
+      return nullptr;
+    }
+    const std::string folded = lowerUtf8(peek().text);
+    const auto noun = [&](const char *word) {
+      return isNameKind(next().kind) && lowerUtf8(next().text) == word;
+    };
+    const bool home = folded == "додому" && next().kind == TokenKind::Period;
+    const bool pen = (folded == "опустити" || folded == "підняти") && noun("перо");
+    const bool clear = folded == "очистити" && noun("малюнок");
+    const bool color = folded == "колір" && noun("пера");
+    const bool thickness = folded == "товщина" && noun("пера");
+    const bool canvas =
+      folded == "полотно" && startsExpression(next().kind) && next().kind != TokenKind::With;
+    const bool move =
+      (folded == "уперед" || folded == "назад" || folded == "праворуч" || folded == "ліворуч") &&
+      startsExpression(next().kind);
+    if (!home && !pen && !clear && !color && !thickness && !canvas && !move) {
+      return nullptr;
+    }
+    const Token start = advance();
+    if (pen || clear || color || thickness) {
+      advance();
+    }
+    auto statement = std::make_unique<Stmt>();
+    statement->kind = StmtKind::Pen;
+    statement->line = start.line;
+    statement->column = start.column;
+    statement->name = folded;
+    if (color || thickness || move) {
+      if (!startsExpression()) {
+        errorAt(peek(), color       ? "Очікувався колір пера."
+                        : thickness ? "Очікувалося число для товщини пера."
+                                    : "Очікувалося число для руху пера.");
+        return statement;
+      }
+      statement->expr = parseExpression();
+    } else if (canvas) {
+      statement->expr = parseExpression();
+      if (!isName() || lowerUtf8(peek().text) != "на") {
+        errorAt(peek(), "Очікувалося «на» між шириною і висотою полотна.");
+        return statement;
+      }
+      advance();
+      if (!startsExpression()) {
+        errorAt(peek(), "Очікувалася висота полотна.");
+        return statement;
+      }
+      statement->expr2 = parseExpression();
+    }
+    expect(TokenKind::Period);
+    return statement;
+  }
+
   StmtPtr parseStatementBody() {
     if (check(TokenKind::Let)) {
       return parseLet();
@@ -289,6 +344,9 @@ private:
     if (isName() && lowerUtf8(peek().text) == "запис" && isNameKind(next().kind) &&
         current_ + 2 < tokens_.size() && lowerUtf8(tokens_[current_ + 2].text) == "має") {
       return parseTemplate();
+    }
+    if (StmtPtr pen = parsePen()) {
+      return pen;
     }
     if (!startsExpression()) {
       errorAt(peek(), "Очікувалося речення, а є " + tokenName(peek().kind) + ".");
@@ -1203,6 +1261,15 @@ void dumpStmt(const Stmt &statement, std::string &out, int indent) {
   case StmtKind::ExprStmt:
     out += "вираз\n";
     dumpExpr(statement.expr.get(), out, indent + 2);
+    break;
+  case StmtKind::Pen:
+    out += "перо " + statement.name + "\n";
+    if (statement.expr) {
+      dumpExpr(statement.expr.get(), out, indent + 2);
+    }
+    if (statement.expr2) {
+      dumpExpr(statement.expr2.get(), out, indent + 2);
+    }
     break;
   }
 }

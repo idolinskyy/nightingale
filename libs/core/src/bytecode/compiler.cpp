@@ -23,12 +23,14 @@ struct Local {
   bool visible = true;
   bool shadow = false;
   int activeLoop = -1;
+  int line = 1;
 };
 
 struct GlobalBinding {
   bool visible = true;
   bool shadow = false;
   int activeLoop = -1;
+  int line = 1;
 };
 
 struct LoopJumps {
@@ -48,11 +50,23 @@ struct SpanScope {
 
 enum class BindingKind { Missing, Ambiguous, Local, Global, Function, Native };
 
+struct NameSite {
+  std::string name;
+  int line = 1;
+};
+
 struct Binding {
+  Binding() = default;
+  Binding(BindingKind kindIn, std::uint32_t indexIn, int arityIn, std::string nameIn,
+          std::vector<NameSite> candidatesIn = {})
+      : kind(kindIn), index(indexIn), arity(arityIn), name(std::move(nameIn)),
+        candidates(std::move(candidatesIn)) {}
+
   BindingKind kind = BindingKind::Missing;
   std::uint32_t index = 0;
   int arity = 0;
   std::string name;
+  std::vector<NameSite> candidates;
 };
 
 std::uint32_t reuseLocalSlots(Chunk &chunk, std::uint32_t slotCount, std::uint32_t parameterCount) {
@@ -198,6 +212,7 @@ public:
     if (previousMethodNames != nullptr) {
       program_.methodNames = *previousMethodNames;
     }
+    shapeDefaults_.assign(program_.shapes.size(), nullptr);
     chunk_ = &program_.main;
   }
 
@@ -218,6 +233,7 @@ public:
         hoistTemplate(*statement);
       }
     }
+    bindShapeDefaults(ast.statements);
     for (const auto &statement : ast.statements) {
       if (statement) {
         compileStmt(*statement, true);
@@ -238,6 +254,7 @@ private:
   std::vector<Diagnostic> diagnostics_;
   bool echo_ = false;
   bool inFunction_ = false;
+  bool canvasSeen_ = false;
   std::string entryPath_;
   std::string currentOrigin_;
   std::uint32_t currentFileId_ = 0;
@@ -253,6 +270,8 @@ private:
   std::vector<LoopJumps> loops_;
   NameResolver names_;
   SourceSpan currentSpan_;
+  std::vector<const Expr *> shapeDefaults_;
+  std::unordered_set<const Stmt *> shapeLets_;
 
   void fail(int line, int column, const std::string &message) {
     if (diagnostics_.size() < 20) {
@@ -366,6 +385,7 @@ private:
     function.key = key;
     function.arity = static_cast<int>(statement.params.size());
     function.parameters = statement.params;
+    function.line = statement.line;
     program_.functions.push_back(std::move(function));
   }
 
@@ -425,7 +445,7 @@ private:
   }
 
   std::uint32_t pushLocal(const std::string &name, const std::string &key, bool visible,
-                          bool shadow, int activeLoop) {
+                          bool shadow, int activeLoop, int line = 1) {
     Local local;
     local.name = name;
     local.key = key;
@@ -433,6 +453,7 @@ private:
     local.visible = visible;
     local.shadow = shadow;
     local.activeLoop = activeLoop;
+    local.line = line;
     locals_.push_back(local);
     rememberLocal(localCount_, name);
     const std::uint32_t slot = localCount_;
@@ -440,12 +461,14 @@ private:
     return slot;
   }
 
-  std::uint32_t pushGlobal(const std::string &name, bool visible, bool shadow, int activeLoop) {
+  std::uint32_t pushGlobal(const std::string &name, bool visible, bool shadow, int activeLoop,
+                           int line = 1) {
     program_.globalNames.push_back(name);
     GlobalBinding binding;
     binding.visible = visible;
     binding.shadow = shadow;
     binding.activeLoop = activeLoop;
+    binding.line = line;
     globalBindings_.push_back(binding);
     return static_cast<std::uint32_t>(program_.globalNames.size() - 1);
   }
@@ -466,6 +489,11 @@ private:
     if (inFunction_) {
       return pushLocal(name, name, true, false, -1);
     }
+    for (std::size_t index = 0; index < program_.globalNames.size(); ++index) {
+      if (program_.globalNames[index] == name) {
+        return static_cast<std::uint32_t>(index);
+      }
+    }
     return pushGlobal(name, true, false, -1);
   }
 
@@ -476,13 +504,13 @@ private:
       if (Local *existing = findLocal(key)) {
         return existing->slot;
       }
-      return pushLocal(name, key, true, false, -1);
+      return pushLocal(name, key, true, false, -1, line);
     }
     const int existing = findGlobal(key);
     if (existing >= 0) {
       return static_cast<std::uint32_t>(existing);
     }
-    return pushGlobal(name, true, false, -1);
+    return pushGlobal(name, true, false, -1, line);
   }
 
   std::uint32_t declareLoopCounter(const std::string &name, int line, int column, int depth) {
@@ -491,23 +519,23 @@ private:
     if (inFunction_) {
       if (Local *existing = findLocal(key)) {
         if (existing->activeLoop >= 0) {
-          return pushLocal(name, key, true, true, depth);
+          return pushLocal(name, key, true, true, depth, line);
         }
         existing->activeLoop = depth;
         return existing->slot;
       }
-      return pushLocal(name, key, true, false, depth);
+      return pushLocal(name, key, true, false, depth, line);
     }
     const int existing = findGlobal(key);
     if (existing >= 0) {
       GlobalBinding &binding = globalBindings_[static_cast<std::size_t>(existing)];
       if (binding.activeLoop >= 0) {
-        return pushGlobal(name, true, true, depth);
+        return pushGlobal(name, true, true, depth, line);
       }
       binding.activeLoop = depth;
       return static_cast<std::uint32_t>(existing);
     }
-    return pushGlobal(name, true, false, depth);
+    return pushGlobal(name, true, false, depth, line);
   }
 
   void releaseLoop(int depth) {
@@ -559,6 +587,26 @@ private:
            binding.index == static_cast<std::uint32_t>(NativeId::Read);
   }
 
+  [[nodiscard]] std::string explainAmbiguity(const Binding &binding) const {
+    std::string message = "Неоднозначне ім'я «" + binding.name + "».";
+    if (binding.candidates.empty()) {
+      return message;
+    }
+    message += " Збіглося з ";
+    for (std::size_t index = 0; index < binding.candidates.size(); ++index) {
+      if (index > 0) {
+        message += "; ";
+      }
+      const NameSite &site = binding.candidates[index];
+      message += "«" + site.name + "»";
+      if (site.line > 0) {
+        message += ", рядок " + std::to_string(site.line);
+      }
+    }
+    message += ".";
+    return message;
+  }
+
   [[nodiscard]] Binding lookup(const std::string &name) {
     const std::string folded = lowerUtf8(name);
     if (folded == "прочитати файл") {
@@ -591,7 +639,14 @@ private:
         return Binding{BindingKind::Local, exact->slot, 0, exact->name};
       }
       if (fuzzyCount > 1) {
-        return Binding{BindingKind::Ambiguous, 0, 0, name};
+        std::vector<NameSite> sites;
+        for (std::size_t index = 0; index < locals_.size(); ++index) {
+          const Local &local = locals_[index];
+          if (local.visible && !localHidden(index) && matchesKey(local.name)) {
+            sites.push_back(NameSite{local.name, local.line});
+          }
+        }
+        return Binding{BindingKind::Ambiguous, 0, 0, name, std::move(sites)};
       }
       if (fuzzyCount == 1 && fuzzy != nullptr) {
         return Binding{BindingKind::Local, fuzzy->slot, 0, fuzzy->name};
@@ -618,7 +673,14 @@ private:
                      program_.globalNames[static_cast<std::size_t>(globalExact)]};
     }
     if (globalFuzzyCount > 1) {
-      return Binding{BindingKind::Ambiguous, 0, 0, name};
+      std::vector<NameSite> sites;
+      for (std::size_t index = 0; index < program_.globalNames.size(); ++index) {
+        if (!globalHidden(index) && matchesKey(program_.globalNames[index])) {
+          const int line = index < globalBindings_.size() ? globalBindings_[index].line : 1;
+          sites.push_back(NameSite{program_.globalNames[index], line});
+        }
+      }
+      return Binding{BindingKind::Ambiguous, 0, 0, name, std::move(sites)};
     }
     if (globalFuzzyCount == 1) {
       return Binding{BindingKind::Global, static_cast<std::uint32_t>(globalFuzzy), 0,
@@ -647,7 +709,17 @@ private:
                      function.arity, function.name};
     }
     if (functionFuzzyCount > 1) {
-      return Binding{BindingKind::Ambiguous, 0, 0, name};
+      std::vector<NameSite> sites;
+      for (std::size_t index = 0; index < program_.functions.size(); ++index) {
+        const CompiledFunction &function = program_.functions[index];
+        if (!function.key.empty() && function.key.front() == '$') {
+          continue;
+        }
+        if (matchesKey(function.name)) {
+          sites.push_back(NameSite{function.name, function.line});
+        }
+      }
+      return Binding{BindingKind::Ambiguous, 0, 0, name, std::move(sites)};
     }
     if (functionFuzzyCount == 1) {
       const CompiledFunction &function =
@@ -718,6 +790,76 @@ private:
     if (matchesExact("сіяти") || key == nounKey("сіяти")) {
       return Binding{BindingKind::Native, static_cast<std::uint32_t>(NativeId::Seed), 1, "сіяти"};
     }
+    if (matchesExact("підрядок") || key == nounKey("підрядок")) {
+      return Binding{BindingKind::Native, static_cast<std::uint32_t>(NativeId::Slice), 3,
+                     "підрядок"};
+    }
+    if (matchesExact("замінити") || key == nounKey("замінити")) {
+      return Binding{BindingKind::Native, static_cast<std::uint32_t>(NativeId::ReplaceText), 3,
+                     "замінити"};
+    }
+    if (matchesExact("розділити") || key == nounKey("розділити")) {
+      return Binding{BindingKind::Native, static_cast<std::uint32_t>(NativeId::Split), 2,
+                     "розділити"};
+    }
+    if (matchesExact("великими") || key == nounKey("великими")) {
+      return Binding{BindingKind::Native, static_cast<std::uint32_t>(NativeId::Upper), 1,
+                     "великими"};
+    }
+    if (matchesExact("малими") || key == nounKey("малими")) {
+      return Binding{BindingKind::Native, static_cast<std::uint32_t>(NativeId::Lower), 1, "малими"};
+    }
+    if (matchesExact("починається") || key == nounKey("починається")) {
+      return Binding{BindingKind::Native, static_cast<std::uint32_t>(NativeId::Starts), 2,
+                     "починається"};
+    }
+    if (matchesExact("закінчується") || key == nounKey("закінчується")) {
+      return Binding{BindingKind::Native, static_cast<std::uint32_t>(NativeId::Ends), 2,
+                     "закінчується"};
+    }
+    if (matchesExact("опустити")) {
+      return Binding{BindingKind::Native, static_cast<std::uint32_t>(NativeId::PenDown), 0,
+                     "опустити"};
+    }
+    if (matchesExact("підняти")) {
+      return Binding{BindingKind::Native, static_cast<std::uint32_t>(NativeId::PenUp), 0,
+                     "підняти"};
+    }
+    if (matchesExact("колір")) {
+      return Binding{BindingKind::Native, static_cast<std::uint32_t>(NativeId::PenColor), 1,
+                     "колір"};
+    }
+    if (matchesExact("товщина")) {
+      return Binding{BindingKind::Native, static_cast<std::uint32_t>(NativeId::PenWidth), 1,
+                     "товщина"};
+    }
+    if (matchesExact("полотно")) {
+      return Binding{BindingKind::Native, static_cast<std::uint32_t>(NativeId::PenCanvas), 2,
+                     "полотно"};
+    }
+    if (matchesExact("уперед")) {
+      return Binding{BindingKind::Native, static_cast<std::uint32_t>(NativeId::Forward), 1,
+                     "уперед"};
+    }
+    if (matchesExact("назад")) {
+      return Binding{BindingKind::Native, static_cast<std::uint32_t>(NativeId::Back), 1, "назад"};
+    }
+    if (matchesExact("праворуч")) {
+      return Binding{BindingKind::Native, static_cast<std::uint32_t>(NativeId::TurnRight), 1,
+                     "праворуч"};
+    }
+    if (matchesExact("ліворуч")) {
+      return Binding{BindingKind::Native, static_cast<std::uint32_t>(NativeId::TurnLeft), 1,
+                     "ліворуч"};
+    }
+    if (matchesExact("додому")) {
+      return Binding{BindingKind::Native, static_cast<std::uint32_t>(NativeId::PenHome), 0,
+                     "додому"};
+    }
+    if (matchesExact("очистити")) {
+      return Binding{BindingKind::Native, static_cast<std::uint32_t>(NativeId::PenClear), 0,
+                     "очистити"};
+    }
     const Binding declared = lookupDictionary(name);
     if (declared.kind != BindingKind::Missing) {
       return declared;
@@ -749,6 +891,13 @@ private:
       {"пі", NativeId::Pi, 0},
       {"випадкове", NativeId::Random, 0},
       {"сіяти", NativeId::Seed, 1},
+      {"підрядок", NativeId::Slice, 3},
+      {"замінити", NativeId::ReplaceText, 3},
+      {"розділити", NativeId::Split, 2},
+      {"великими", NativeId::Upper, 1},
+      {"малими", NativeId::Lower, 1},
+      {"починається", NativeId::Starts, 2},
+      {"закінчується", NativeId::Ends, 2},
     };
     const auto stems = names_.stems(name);
     if (stems.empty()) {
@@ -765,13 +914,36 @@ private:
           }
         }
       }
-      if (common != 0) {
-        if (common > 1 || result.kind != BindingKind::Missing) {
-          return Binding{BindingKind::Ambiguous, 0, 0, name};
-        }
-        result = Binding{BindingKind::Native, static_cast<std::uint32_t>(entry.id), entry.arity,
-                         entry.name};
+      if (common == 0) {
+        continue;
       }
+      if (common > 1 || result.kind != BindingKind::Missing) {
+        std::vector<NameSite> sites;
+        if (result.kind != BindingKind::Missing) {
+          sites.push_back(NameSite{result.name, 0});
+        }
+        sites.push_back(NameSite{entry.name, 0});
+        for (const NativeEntry &later : entries) {
+          if (later.name == entry.name) {
+            continue;
+          }
+          int laterCommon = 0;
+          const auto laterStems = names_.stems(later.name);
+          for (const std::string &stem : stems) {
+            for (const std::string &candidate : laterStems) {
+              if (stem == candidate) {
+                ++laterCommon;
+              }
+            }
+          }
+          if (laterCommon > 0 && later.name != sites.back().name) {
+            sites.push_back(NameSite{later.name, 0});
+          }
+        }
+        return Binding{BindingKind::Ambiguous, 0, 0, name, std::move(sites)};
+      }
+      result =
+        Binding{BindingKind::Native, static_cast<std::uint32_t>(entry.id), entry.arity, entry.name};
     }
     return result;
   }
@@ -803,7 +975,18 @@ private:
         const int matches = matchesStem(local.name);
         if (matches != 0) {
           if (matches > 1 || result.kind != BindingKind::Missing) {
-            return Binding{BindingKind::Ambiguous, 0, 0, name};
+            std::vector<NameSite> sites;
+            if (result.kind != BindingKind::Missing) {
+              sites.push_back(NameSite{result.name, 0});
+              for (const Local &earlier : locals_) {
+                if (earlier.name == result.name) {
+                  sites.back().line = earlier.line;
+                  break;
+                }
+              }
+            }
+            sites.push_back(NameSite{local.name, local.line});
+            return Binding{BindingKind::Ambiguous, 0, 0, name, std::move(sites)};
           }
           result = Binding{BindingKind::Local, local.slot, 0, local.name};
         }
@@ -817,7 +1000,21 @@ private:
       const int matches = globalHidden(index) ? 0 : matchesStem(global);
       if (matches != 0) {
         if (matches > 1 || result.kind != BindingKind::Missing) {
-          return Binding{BindingKind::Ambiguous, 0, 0, name};
+          std::vector<NameSite> sites;
+          if (result.kind != BindingKind::Missing) {
+            int earlierLine = 1;
+            for (std::size_t earlier = 0; earlier < program_.globalNames.size(); ++earlier) {
+              if (program_.globalNames[earlier] == result.name &&
+                  earlier < globalBindings_.size()) {
+                earlierLine = globalBindings_[earlier].line;
+                break;
+              }
+            }
+            sites.push_back(NameSite{result.name, earlierLine});
+          }
+          const int line = index < globalBindings_.size() ? globalBindings_[index].line : 1;
+          sites.push_back(NameSite{global, line});
+          return Binding{BindingKind::Ambiguous, 0, 0, name, std::move(sites)};
         }
         result = Binding{BindingKind::Global, static_cast<std::uint32_t>(index), 0, global};
       }
@@ -830,7 +1027,19 @@ private:
       const int matches = matchesStem(function.name);
       if (matches != 0) {
         if (matches > 1 || result.kind != BindingKind::Missing) {
-          return Binding{BindingKind::Ambiguous, 0, 0, name};
+          std::vector<NameSite> sites;
+          if (result.kind != BindingKind::Missing) {
+            int earlierLine = 1;
+            for (const CompiledFunction &earlier : program_.functions) {
+              if (earlier.name == result.name) {
+                earlierLine = earlier.line;
+                break;
+              }
+            }
+            sites.push_back(NameSite{result.name, earlierLine});
+          }
+          sites.push_back(NameSite{function.name, function.line});
+          return Binding{BindingKind::Ambiguous, 0, 0, name, std::move(sites)};
         }
         result = Binding{BindingKind::Function, static_cast<std::uint32_t>(index), function.arity,
                          function.name};
@@ -965,6 +1174,7 @@ private:
         hoistTemplate(*nested);
       }
     }
+    bindShapeDefaults(parsed.program.statements);
     for (const auto &nested : parsed.program.statements) {
       if (nested) {
         compileStmt(*nested, true);
@@ -979,7 +1189,9 @@ private:
     const SpanScope span(currentSpan_, statement.span);
     switch (statement.kind) {
     case StmtKind::Let:
-      compileLet(statement);
+      if (!shapeLets_.contains(&statement)) {
+        compileLet(statement);
+      }
       break;
     case StmtKind::Print:
       compilePrint(statement);
@@ -1066,7 +1278,76 @@ private:
       compileExpr(statement.expr.get());
       emitExprResult(statement.line, statement.column);
       break;
+    case StmtKind::Pen:
+      compilePen(statement, root);
+      break;
     }
+  }
+
+  void compilePen(const Stmt &statement, bool root) {
+    const Binding binding = lookup(statement.name);
+    const int argc = (statement.expr ? 1 : 0) + (statement.expr2 ? 1 : 0);
+    const bool hidden = binding.kind == BindingKind::Local || binding.kind == BindingKind::Global ||
+                        binding.kind == BindingKind::Function ||
+                        binding.kind == BindingKind::Ambiguous;
+    if (hidden) {
+      if (binding.kind == BindingKind::Ambiguous) {
+        fail(statement.line, statement.column, explainAmbiguity(binding));
+        return;
+      }
+      if (binding.kind != BindingKind::Function) {
+        fail(statement.line, statement.column, "«" + statement.name + "» не є дією.");
+        return;
+      }
+      if (statement.expr) {
+        compileExpr(statement.expr.get());
+      }
+      if (statement.expr2) {
+        compileExpr(statement.expr2.get());
+      }
+      if (binding.arity != argc) {
+        fail(statement.line, statement.column,
+             "Дія «" + binding.name + "» очікує " + std::to_string(binding.arity) + " " +
+               argumentWord(binding.arity) + ", а отримала " + std::to_string(argc) + ".");
+        return;
+      }
+      emit(Op::Call, binding.index, static_cast<std::uint32_t>(argc), statement.line,
+           statement.column);
+      emit(Op::Pop, 0, 0, statement.line, statement.column);
+      return;
+    }
+    const NativeId native = statement.name == "опустити"   ? NativeId::PenDown
+                            : statement.name == "підняти"  ? NativeId::PenUp
+                            : statement.name == "колір"    ? NativeId::PenColor
+                            : statement.name == "товщина"  ? NativeId::PenWidth
+                            : statement.name == "полотно"  ? NativeId::PenCanvas
+                            : statement.name == "уперед"   ? NativeId::Forward
+                            : statement.name == "назад"    ? NativeId::Back
+                            : statement.name == "праворуч" ? NativeId::TurnRight
+                            : statement.name == "ліворуч"  ? NativeId::TurnLeft
+                            : statement.name == "додому"   ? NativeId::PenHome
+                                                           : NativeId::PenClear;
+    if (native == NativeId::PenCanvas) {
+      if (canvasSeen_) {
+        fail(statement.line, statement.column, "Розмір полотна можна задати лише один раз.");
+        return;
+      }
+      if (!root) {
+        fail(statement.line, statement.column,
+             "Розмір полотна задають на верхньому рівні програми.");
+        return;
+      }
+      canvasSeen_ = true;
+    }
+    if (statement.expr) {
+      compileExpr(statement.expr.get());
+    }
+    if (statement.expr2) {
+      compileExpr(statement.expr2.get());
+    }
+    emit(Op::CallNative, static_cast<std::uint32_t>(native), static_cast<std::uint32_t>(argc),
+         statement.line, statement.column);
+    emit(Op::Pop, 0, 0, statement.line, statement.column);
   }
 
   void emitExprResult(int line, int column) {
@@ -1089,7 +1370,7 @@ private:
       if (Local *existing = findLocal(key)) {
         slot = existing->slot;
       } else {
-        slot = pushLocal(statement.name, key, false, false, -1);
+        slot = pushLocal(statement.name, key, false, false, -1, statement.line);
         revealLocal = locals_.size() - 1;
       }
     } else {
@@ -1097,7 +1378,7 @@ private:
       if (existing >= 0) {
         slot = static_cast<std::uint32_t>(existing);
       } else {
-        slot = pushGlobal(statement.name, false, false, -1);
+        slot = pushGlobal(statement.name, false, false, -1, statement.line);
         revealGlobal = globalBindings_.size() - 1;
       }
     }
@@ -1541,11 +1822,21 @@ private:
   void compileName(const Expr &expr) {
     const Binding binding = lookup(expr.text);
     if (binding.kind == BindingKind::Ambiguous) {
-      fail(expr.line, expr.column, "Неоднозначне ім'я «" + expr.text + "».");
+      fail(expr.line, expr.column, explainAmbiguity(binding));
       emitEmpty(expr.line, expr.column);
       return;
     }
     if (binding.kind == BindingKind::Missing) {
+      const int shape = findShape(expr.text);
+      if (shape == -2) {
+        failShapeAmbiguity(expr.text, expr.line, expr.column);
+        emitEmpty(expr.line, expr.column);
+        return;
+      }
+      if (shape >= 0) {
+        emitInstance(shape, nullptr, expr.line, expr.column);
+        return;
+      }
       fail(expr.line, expr.column, "Невідоме ім'я «" + expr.text + "».");
       emitEmpty(expr.line, expr.column);
       return;
@@ -1674,8 +1965,15 @@ private:
         binding = Binding{BindingKind::Native, static_cast<std::uint32_t>(native), 1, name};
       }
     }
+    if (binding.kind == BindingKind::Native &&
+        binding.index == static_cast<std::uint32_t>(NativeId::PenCanvas)) {
+      fail(
+        expr.line, expr.column,
+        "Розмір полотна задають реченням «полотно ширина на висота.» на верхньому рівні програми.");
+      return;
+    }
     if (binding.kind == BindingKind::Ambiguous) {
-      fail(expr.line, expr.column, "Неоднозначне ім'я «" + expr.text + "».");
+      fail(expr.line, expr.column, explainAmbiguity(binding));
       return;
     }
     if (binding.kind == BindingKind::Missing) {
@@ -1877,6 +2175,218 @@ private:
     return -1;
   }
 
+  void noteShapeField(RecordShape &shape, const std::string &name) {
+    if (name.empty()) {
+      return;
+    }
+    const std::string key = nounKey(name);
+    for (const std::string &existing : shape.fields) {
+      if (nounKey(existing) == key) {
+        return;
+      }
+    }
+    shape.fields.push_back(name);
+    shape.defaults.emplace_back();
+    shape.defaultKnown.push_back(0);
+  }
+
+  void rememberShapeDefault(RecordShape &shape, const std::string &name, const Constant &value) {
+    const std::string key = nounKey(name);
+    for (std::size_t index = 0; index < shape.fields.size(); ++index) {
+      if (nounKey(shape.fields[index]) == key) {
+        shape.defaults[index] = value;
+        shape.defaultKnown[index] = 1;
+        return;
+      }
+    }
+  }
+
+  void collectShapeFields(const Expr *expr, RecordShape &shape) {
+    if (expr == nullptr) {
+      return;
+    }
+    if (expr->kind == ExprKind::Field) {
+      noteShapeField(shape, expr->text);
+    }
+    for (const auto &kid : expr->kids) {
+      collectShapeFields(kid.get(), shape);
+    }
+  }
+
+  void collectShapeFields(const Stmt &statement, RecordShape &shape) {
+    if (statement.kind == StmtKind::RecordSet) {
+      noteShapeField(shape, statement.name);
+    }
+    collectShapeFields(statement.expr.get(), shape);
+    collectShapeFields(statement.expr2.get(), shape);
+    for (const auto &arg : statement.args) {
+      collectShapeFields(arg.get(), shape);
+    }
+    for (const auto &child : statement.thenBody) {
+      if (child) {
+        collectShapeFields(*child, shape);
+      }
+    }
+    for (const auto &child : statement.elseBody) {
+      if (child) {
+        collectShapeFields(*child, shape);
+      }
+    }
+  }
+
+  [[nodiscard]] bool literalConstant(const Expr *expr, Constant &constant) const {
+    if (expr == nullptr) {
+      return false;
+    }
+    if (expr->kind == ExprKind::Number) {
+      constant.kind = ConstKind::Number;
+      constant.number = expr->number;
+      return true;
+    }
+    if (expr->kind == ExprKind::String) {
+      constant.kind = ConstKind::String;
+      constant.text = expr->text;
+      return true;
+    }
+    if (expr->kind == ExprKind::Bool) {
+      constant.kind = ConstKind::Bool;
+      constant.flag = expr->flag;
+      return true;
+    }
+    if (expr->kind == ExprKind::Empty) {
+      constant = Constant{};
+      return true;
+    }
+    return false;
+  }
+
+  [[nodiscard]] const Expr *fieldValue(const Expr *source, const std::string &name) const {
+    if (source == nullptr) {
+      return nullptr;
+    }
+    const std::string key = nounKey(name);
+    const Expr *found = nullptr;
+    for (std::size_t index = 0; index < source->fields.size() && index < source->kids.size();
+         ++index) {
+      if (nounKey(source->fields[index]) == key) {
+        found = source->kids[index].get();
+      }
+    }
+    return found;
+  }
+
+  void failShapeAmbiguity(const std::string &name, int line, int column) {
+    const std::string key = nounKey(name);
+    std::vector<NameSite> sites;
+    for (const RecordShape &item : program_.shapes) {
+      if (item.key == key) {
+        sites.push_back(NameSite{item.name, item.line});
+      }
+    }
+    fail(line, column,
+         explainAmbiguity(Binding{BindingKind::Ambiguous, 0, 0, name, std::move(sites)}));
+  }
+
+  void emitInstance(int shape, const Expr *supplied, int line, int column) {
+    const RecordShape &record = program_.shapes[static_cast<std::size_t>(shape)];
+    const Expr *prototype = static_cast<std::size_t>(shape) < shapeDefaults_.size()
+                              ? shapeDefaults_[static_cast<std::size_t>(shape)]
+                              : nullptr;
+    std::vector<std::string> fields = record.fields;
+    if (supplied != nullptr) {
+      for (const std::string &field : supplied->fields) {
+        bool known = false;
+        for (const std::string &existing : fields) {
+          if (nounKey(existing) == nounKey(field)) {
+            known = true;
+            break;
+          }
+        }
+        if (!known) {
+          fields.push_back(field);
+        }
+      }
+    }
+    for (const std::string &field : fields) {
+      if (const Expr *given = fieldValue(supplied, field)) {
+        compileExpr(given);
+        continue;
+      }
+      if (const Expr *given = fieldValue(prototype, field)) {
+        compileExpr(given);
+        continue;
+      }
+      bool stored = false;
+      for (std::size_t index = 0; index < record.fields.size(); ++index) {
+        if (nounKey(record.fields[index]) != nounKey(field) ||
+            index >= record.defaultKnown.size() || record.defaultKnown[index] == 0) {
+          continue;
+        }
+        emitConst(record.defaults[index], line, column);
+        stored = true;
+        break;
+      }
+      if (!stored) {
+        emitEmpty(line, column);
+      }
+    }
+    const auto layout = static_cast<std::uint32_t>(chunk_->recordFields.size());
+    std::vector<FieldName> layoutFields;
+    for (const std::string &field : fields) {
+      layoutFields.push_back(fieldName(field));
+    }
+    chunk_->recordFields.push_back(std::move(layoutFields));
+    emit(Op::MakeShape, layout, static_cast<std::uint32_t>(shape), line, column);
+  }
+
+  void bindShapeDefaults(const std::vector<std::unique_ptr<Stmt>> &statements) {
+    for (const auto &statement : statements) {
+      if (!statement || statement->kind != StmtKind::Let) {
+        continue;
+      }
+      const int shape = findShape(statement->name);
+      if (shape < 0) {
+        continue;
+      }
+      shapeLets_.insert(statement.get());
+      const Expr *value = statement->expr.get();
+      if (value == nullptr || (value->kind != ExprKind::Record && value->kind != ExprKind::Shape)) {
+        fail(statement->line, statement->column,
+             "Назва «" + statement->name + "» уже є шаблоном запису.");
+        continue;
+      }
+      if (static_cast<std::size_t>(shape) < shapeDefaults_.size() &&
+          shapeDefaults_[static_cast<std::size_t>(shape)] != nullptr) {
+        fail(statement->line, statement->column,
+             "Поля шаблону «" + statement->name + "» уже задано.");
+        continue;
+      }
+      bool repeated = false;
+      for (std::size_t index = 0; index < value->fields.size(); ++index) {
+        for (std::size_t previous = 0; previous < index; ++previous) {
+          if (nounKey(value->fields[index]) == nounKey(value->fields[previous])) {
+            fail(statement->line, statement->column,
+                 "Поле «" + value->fields[index] + "» повторюється.");
+            repeated = true;
+          }
+        }
+      }
+      if (repeated || static_cast<std::size_t>(shape) >= shapeDefaults_.size()) {
+        continue;
+      }
+      shapeDefaults_[static_cast<std::size_t>(shape)] = value;
+      RecordShape &record = program_.shapes[static_cast<std::size_t>(shape)];
+      for (std::size_t index = 0; index < value->fields.size() && index < value->kids.size();
+           ++index) {
+        noteShapeField(record, value->fields[index]);
+        Constant constant;
+        if (literalConstant(value->kids[index].get(), constant)) {
+          rememberShapeDefault(record, value->fields[index], constant);
+        }
+      }
+    }
+  }
+
   void hoistTemplate(const Stmt &statement) {
     const SpanScope span(currentSpan_, statement.span);
     const std::string key = nounKey(statement.name);
@@ -1891,6 +2401,7 @@ private:
     RecordShape shape;
     shape.name = statement.name;
     shape.key = key;
+    shape.line = statement.line;
     for (const auto &method : statement.thenBody) {
       if (method == nullptr || method->kind != StmtKind::Func) {
         continue;
@@ -1928,7 +2439,13 @@ private:
       program_.functions.push_back(std::move(function));
       shape.methods.push_back(std::move(reference));
     }
+    for (const auto &method : statement.thenBody) {
+      if (method) {
+        collectShapeFields(*method, shape);
+      }
+    }
     program_.shapes.push_back(std::move(shape));
+    shapeDefaults_.push_back(nullptr);
   }
 
   void compileMethod(const Stmt &statement, std::uint32_t index) {
@@ -1974,7 +2491,7 @@ private:
   void compileShape(const Expr &expr) {
     const int shape = findShape(expr.text);
     if (shape == -2) {
-      fail(expr.line, expr.column, "Неоднозначне ім'я «" + expr.text + "».");
+      failShapeAmbiguity(expr.text, expr.line, expr.column);
       return;
     }
     if (shape < 0) {
@@ -1988,16 +2505,7 @@ private:
         }
       }
     }
-    for (const auto &kid : expr.kids) {
-      compileExpr(kid.get());
-    }
-    const auto layout = static_cast<std::uint32_t>(chunk_->recordFields.size());
-    std::vector<FieldName> fields;
-    for (const std::string &field : expr.fields) {
-      fields.push_back(fieldName(field));
-    }
-    chunk_->recordFields.push_back(std::move(fields));
-    emit(Op::MakeShape, layout, static_cast<std::uint32_t>(shape), expr.line, expr.column);
+    emitInstance(shape, &expr, expr.line, expr.column);
   }
 
   struct CallbackBits {
@@ -2009,7 +2517,7 @@ private:
                                                             int column, int minimum, int maximum) {
     const Binding binding = lookup(name);
     if (binding.kind == BindingKind::Ambiguous) {
-      fail(line, column, "Неоднозначне ім'я «" + name + "».");
+      fail(line, column, explainAmbiguity(binding));
       return std::nullopt;
     }
     if (binding.kind == BindingKind::Missing) {

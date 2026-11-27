@@ -1,6 +1,7 @@
 #pragma once
 
 #include "core/diagnostic.hpp"
+#include "core/drawing.hpp"
 #include "internal/program.hpp"
 
 #include <atomic>
@@ -76,11 +77,11 @@ struct ExecResult {
 
 [[nodiscard]] ExecResult execute(const CompiledProgram &program, std::vector<Value> &globals,
                                  std::ostream &output, std::istream *input,
-                                 const std::atomic<bool> *stop);
+                                 const std::atomic<bool> *stop, Drawing *drawing = nullptr);
 
 [[nodiscard]] ExecResult executeDebug(const CompiledProgram &program, std::vector<Value> &globals,
                                       std::ostream &output, std::istream *input,
                                       const std::atomic<bool> *stop, const DebugOptions &options,
-                                      DebugCallback callback);
+                                      DebugCallback callback, Drawing *drawing = nullptr);
 
 } // namespace ngl::core

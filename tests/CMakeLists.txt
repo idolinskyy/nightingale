@@ -22,11 +22,17 @@ add_executable(unit_tests
     test_lexer.cpp
     test_parser.cpp
     test_vm.cpp
-    test_lsp.cpp)
+    test_lsp.cpp
+    test_cli.cpp)
 
 if(TARGET lsp_app)
     target_compile_definitions(unit_tests PRIVATE NIGHTINGALE_LSP_PATH="$<TARGET_FILE:lsp_app>")
     add_dependencies(unit_tests lsp_app)
+endif()
+
+if(TARGET cli_app)
+    target_compile_definitions(unit_tests PRIVATE NIGHTINGALE_CLI_PATH="$<TARGET_FILE:cli_app>")
+    add_dependencies(unit_tests cli_app)
 endif()
 
 target_compile_definitions(unit_tests PRIVATE

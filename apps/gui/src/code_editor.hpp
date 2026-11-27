@@ -4,6 +4,7 @@
 #include <core/engine.hpp>
 #include <core/lexer.hpp>
 
+#include "editor_settings.hpp"
 #include "line_highlighter.hpp"
 
 #include <QAbstractItemView>
@@ -25,6 +26,8 @@
 #include <QToolTip>
 
 #include <algorithm>
+#include <functional>
+#include <optional>
 #include <set>
 #include <vector>
 
@@ -83,6 +86,122 @@ public:
     setTabChangesFocus(false);
     updateGutterWidth();
     updateTabStop();
+    connect(this, &QPlainTextEdit::cursorPositionChanged, this, [this] { applySelections(); });
+    connect(this, &QPlainTextEdit::textChanged, this, [this] { applySelections(); });
+  }
+
+  void setFontZoomHandler(std::function<void(const QFont &)> handler) {
+    fontZoomed_ = std::move(handler);
+  }
+
+  void zoomFont(int steps) {
+    QFont next = font();
+    int size = next.pointSize();
+    if (size <= 0) {
+      size = 12;
+    }
+    size = steps == 0 ? 12 : std::clamp(size + steps, 6, 72);
+    next.setPointSize(size);
+    setFont(next);
+    if (fontZoomed_) {
+      fontZoomed_(next);
+    }
+  }
+
+  [[nodiscard]] int indentGuideCount(const QString &line) const {
+    if (indentSpaces_ <= 0) {
+      return 0;
+    }
+    int spaces = 0;
+    for (const QChar character : line) {
+      if (character == QLatin1Char(' ')) {
+        ++spaces;
+      } else if (character == QLatin1Char('\t')) {
+        spaces += indentSpaces_;
+      } else {
+        break;
+      }
+    }
+    return spaces / indentSpaces_;
+  }
+
+  struct TextSpan {
+    int line = 0;
+    int column = 0;
+    int endLine = 0;
+    int endColumn = 0;
+  };
+
+  struct PairedSpan {
+    TextSpan here;
+    TextSpan match;
+  };
+
+  [[nodiscard]] std::optional<PairedSpan> pairedSpanAt(int line, int column) const {
+    const ngl::core::LexResult result = ngl::core::lex(toPlainText().toStdString());
+    struct Piece {
+      bool block = false;
+      bool open = false;
+      ngl::core::Token token;
+    };
+    std::vector<Piece> pieces;
+    for (const ngl::core::Token &token : result.tokens) {
+      const bool block =
+        token.kind == ngl::core::TokenKind::If || token.kind == ngl::core::TokenKind::While ||
+        token.kind == ngl::core::TokenKind::For || token.kind == ngl::core::TokenKind::Action ||
+        token.kind == ngl::core::TokenKind::EndBlock;
+      const bool paren = token.kind == ngl::core::TokenKind::LeftParen ||
+                         token.kind == ngl::core::TokenKind::RightParen;
+      if (!block && !paren) {
+        continue;
+      }
+      Piece piece;
+      piece.block = block;
+      piece.open = token.kind != ngl::core::TokenKind::EndBlock &&
+                   token.kind != ngl::core::TokenKind::RightParen;
+      piece.token = token;
+      pieces.push_back(piece);
+    }
+    std::vector<int> partner(pieces.size(), -1);
+    std::vector<int> blocks;
+    std::vector<int> parens;
+    for (int index = 0; index < static_cast<int>(pieces.size()); ++index) {
+      std::vector<int> &stack = pieces[static_cast<size_t>(index)].block ? blocks : parens;
+      if (pieces[static_cast<size_t>(index)].open) {
+        stack.push_back(index);
+        continue;
+      }
+      if (stack.empty()) {
+        continue;
+      }
+      const int open = stack.back();
+      stack.pop_back();
+      partner[static_cast<size_t>(index)] = open;
+      partner[static_cast<size_t>(open)] = index;
+    }
+    int best = -1;
+    int rank = -1;
+    for (int index = 0; index < static_cast<int>(pieces.size()); ++index) {
+      const ngl::core::Token &token = pieces[static_cast<size_t>(index)].token;
+      const bool inside =
+        (line > token.line || (line == token.line && column > token.column)) &&
+        (line < token.endLine || (line == token.endLine && column < token.endColumn));
+      const bool after = line == token.endLine && column == token.endColumn;
+      const bool before = line == token.line && column == token.column;
+      const int next = inside ? 2 : after ? 1 : before ? 0 : -1;
+      if (next > rank) {
+        rank = next;
+        best = index;
+      }
+    }
+    if (best < 0 || partner[static_cast<size_t>(best)] < 0) {
+      return std::nullopt;
+    }
+    const ngl::core::Token &here = pieces[static_cast<size_t>(best)].token;
+    const ngl::core::Token &match =
+      pieces[static_cast<size_t>(partner[static_cast<size_t>(best)])].token;
+    return PairedSpan{TextSpan{here.line, here.column, here.endLine, here.endColumn},
+                      TextSpan{match.line, match.column, match.endLine, match.endColumn}};
   }
 
   void setIndent(bool tabs, int spaces) {
@@ -168,7 +287,24 @@ public:
   [[nodiscard]] int debugLine() const { return debugLine_; }
 
   void applySelections() {
+    if (applyingSelections_) {
+      return;
+    }
+    applyingSelections_ = true;
     QList<QTextEdit::ExtraSelection> selections;
+    const QColor paper = palette().color(QPalette::Base);
+    const int currentLine = textCursor().blockNumber() + 1;
+    if (currentLine > 0 && currentLine != debugLine_) {
+      QTextBlock block = document()->findBlockByNumber(currentLine - 1);
+      if (block.isValid()) {
+        QTextEdit::ExtraSelection selection;
+        selection.cursor = QTextCursor(block);
+        selection.cursor.movePosition(QTextCursor::EndOfBlock, QTextCursor::KeepAnchor);
+        selection.format.setBackground(currentLineBand(paper));
+        selection.format.setProperty(QTextFormat::FullWidthSelection, true);
+        selections.push_back(selection);
+      }
+    }
     for (const auto &diagnostic : diagnostics_) {
       const auto &span = diagnostic.span;
       int start = sourcePosition(span.startLine, span.startColumn);
@@ -201,12 +337,29 @@ public:
         QTextEdit::ExtraSelection selection;
         selection.cursor = QTextCursor(block);
         selection.cursor.movePosition(QTextCursor::EndOfBlock, QTextCursor::KeepAnchor);
-        selection.format.setBackground(debugBand(palette().color(QPalette::Base)));
+        selection.format.setBackground(debugBand(paper));
         selection.format.setProperty(QTextFormat::FullWidthSelection, true);
         selections.push_back(selection);
       }
     }
+    const int column =
+      static_cast<int>(
+        textCursor().block().text().left(textCursor().positionInBlock()).toUcs4().size()) +
+      1;
+    if (const std::optional<PairedSpan> pair = pairedSpanAt(currentLine, column)) {
+      const QColor band = matchBand(paper);
+      for (const TextSpan &span : {pair->here, pair->match}) {
+        QTextEdit::ExtraSelection selection;
+        selection.cursor = QTextCursor(document());
+        selection.cursor.setPosition(sourcePosition(span.line, span.column));
+        selection.cursor.setPosition(sourcePosition(span.endLine, span.endColumn),
+                                     QTextCursor::KeepAnchor);
+        selection.format.setBackground(band);
+        selections.push_back(selection);
+      }
+    }
     setExtraSelections(selections);
+    applyingSelections_ = false;
   }
 
   [[nodiscard]] QString detailedTooltipText(const QString &word, int line = 0,
@@ -274,6 +427,42 @@ public:
        {QStringLiteral("Вбудована дія"), QStringLiteral("Додати текст у файл. Аргументів: 2.")}},
       {QStringLiteral("зараз"),
        {QStringLiteral("Вбудована дія"), QStringLiteral("Поточні дата й час. Аргументів немає.")}},
+      {QStringLiteral("підрядок"),
+       {QStringLiteral("Вбудована дія"),
+        QStringLiteral("Шматок тексту між двома літерами включно. Аргументів: 3.")}},
+      {QStringLiteral("замінити"),
+       {QStringLiteral("Вбудована дія"),
+        QStringLiteral("Замінити всі входження тексту. Аргументів: 3.")}},
+      {QStringLiteral("розділити"),
+       {QStringLiteral("Вбудована дія"),
+        QStringLiteral("Розрізати текст на список. Аргументів: 2.")}},
+      {QStringLiteral("великими"),
+       {QStringLiteral("Вбудована дія"),
+        QStringLiteral("Текст великими літерами. Аргументів: 1.")}},
+      {QStringLiteral("малими"),
+       {QStringLiteral("Вбудована дія"), QStringLiteral("Текст малими літерами. Аргументів: 1.")}},
+      {QStringLiteral("починається"),
+       {QStringLiteral("Вбудована дія"),
+        QStringLiteral("Чи текст починається з іншого. Аргументів: 2.")}},
+      {QStringLiteral("закінчується"),
+       {QStringLiteral("Вбудована дія"),
+        QStringLiteral("Чи текст закінчується іншим. Аргументів: 2.")}},
+      {QStringLiteral("уперед"),
+       {QStringLiteral("Перо"), QStringLiteral("Провести перо вперед на вказану відстань.")}},
+      {QStringLiteral("назад"),
+       {QStringLiteral("Перо"), QStringLiteral("Провести перо назад на вказану відстань.")}},
+      {QStringLiteral("праворуч"),
+       {QStringLiteral("Перо"), QStringLiteral("Повернути перо праворуч на градуси.")}},
+      {QStringLiteral("ліворуч"),
+       {QStringLiteral("Перо"), QStringLiteral("Повернути перо ліворуч на градуси.")}},
+      {QStringLiteral("додому"),
+       {QStringLiteral("Перо"), QStringLiteral("Повернути перо в центр, напрямок угору.")}},
+      {QStringLiteral("товщина"),
+       {QStringLiteral("Перо"), QStringLiteral("Додатна товщина лінії пера.")}},
+      {QStringLiteral("полотно"),
+       {QStringLiteral("Перо"),
+        QStringLiteral(
+          "Ширина і висота полотна, один раз на верхньому рівні. Без речення — 640 на 480.")}},
     };
 
     if (!tooltipSource_.isEmpty() && line > 0 && column > 0) {
@@ -479,6 +668,38 @@ public:
          {QStringLiteral("Вбудована дія"), QStringLiteral("Додати текст у файл · 2 аргументи")}},
         {QStringLiteral("зараз"),
          {QStringLiteral("Вбудована дія"), QStringLiteral("Поточні дата й час · без аргументів")}},
+        {QStringLiteral("підрядок"),
+         {QStringLiteral("Вбудована дія"),
+          QStringLiteral("Шматок тексту між двома літерами включно · 3 аргументи")}},
+        {QStringLiteral("замінити"),
+         {QStringLiteral("Вбудована дія"),
+          QStringLiteral("Замінити всі входження тексту · 3 аргументи")}},
+        {QStringLiteral("розділити"),
+         {QStringLiteral("Вбудована дія"),
+          QStringLiteral("Розрізати текст на список · 2 аргументи")}},
+        {QStringLiteral("великими"),
+         {QStringLiteral("Вбудована дія"), QStringLiteral("Текст великими літерами · 1 аргумент")}},
+        {QStringLiteral("малими"),
+         {QStringLiteral("Вбудована дія"), QStringLiteral("Текст малими літерами · 1 аргумент")}},
+        {QStringLiteral("починається"),
+         {QStringLiteral("Вбудована дія"),
+          QStringLiteral("Чи текст починається з іншого · 2 аргументи")}},
+        {QStringLiteral("закінчується"),
+         {QStringLiteral("Вбудована дія"),
+          QStringLiteral("Чи текст закінчується іншим · 2 аргументи")}},
+        {QStringLiteral("уперед"),
+         {QStringLiteral("Перо"), QStringLiteral("Провести перо вперед")}},
+        {QStringLiteral("назад"), {QStringLiteral("Перо"), QStringLiteral("Провести перо назад")}},
+        {QStringLiteral("праворуч"),
+         {QStringLiteral("Перо"), QStringLiteral("Повернути перо праворуч")}},
+        {QStringLiteral("ліворуч"),
+         {QStringLiteral("Перо"), QStringLiteral("Повернути перо ліворуч")}},
+        {QStringLiteral("додому"),
+         {QStringLiteral("Перо"), QStringLiteral("Перо в центр, напрямок угору")}},
+        {QStringLiteral("товщина"),
+         {QStringLiteral("Перо"), QStringLiteral("Додатна товщина лінії пера")}},
+        {QStringLiteral("полотно"),
+         {QStringLiteral("Перо"), QStringLiteral("Ширина і висота полотна")}},
       };
       const auto found = builtins.find(name);
       if (found == builtins.end()) {
@@ -542,15 +763,27 @@ public:
     completionModel_->sort(0, Qt::AscendingOrder);
   }
 
-  static QTextDocument::FindFlags textSearchFlags(bool backward = false) {
-    return backward ? QTextDocument::FindBackward : QTextDocument::FindFlags{};
+  static QTextDocument::FindFlags textSearchFlags(bool backward = false, bool matchCase = false,
+                                                  bool wholeWord = false) {
+    QTextDocument::FindFlags flags;
+    if (backward) {
+      flags |= QTextDocument::FindBackward;
+    }
+    if (matchCase) {
+      flags |= QTextDocument::FindCaseSensitively;
+    }
+    if (wholeWord) {
+      flags |= QTextDocument::FindWholeWords;
+    }
+    return flags;
   }
 
-  bool findText(const QString &text, bool backward = false) {
+  bool findText(const QString &text, bool backward = false, bool matchCase = false,
+                bool wholeWord = false) {
     if (text.isEmpty()) {
       return false;
     }
-    const QTextDocument::FindFlags flags = textSearchFlags(backward);
+    const QTextDocument::FindFlags flags = textSearchFlags(backward, matchCase, wholeWord);
     if (find(text, flags)) {
       return true;
     }
@@ -650,7 +883,53 @@ protected:
     return QPlainTextEdit::eventFilter(watched, event);
   }
 
+  void paintEvent(QPaintEvent *event) override {
+    QPlainTextEdit::paintEvent(event);
+    QPainter painter(viewport());
+    const qreal step = indentTabs_ ? tabStopDistance()
+                                   : QFontMetricsF(font()).horizontalAdvance(QLatin1Char(' ')) *
+                                       static_cast<qreal>(std::max(1, indentSpaces_));
+    if (step < 1.0) {
+      return;
+    }
+    QColor guide = palette().color(QPalette::Text);
+    guide.setAlpha(48);
+    painter.setPen(QPen(guide, 1));
+    QTextBlock block = firstVisibleBlock();
+    int top = qRound(blockBoundingGeometry(block).translated(contentOffset()).top());
+    int bottom = top + qRound(blockBoundingRect(block).height());
+    const QRect area = viewport()->rect();
+    while (block.isValid() && top <= area.bottom()) {
+      if (block.isVisible() && bottom >= area.top()) {
+        const int guides = indentGuideCount(block.text());
+        const qreal left = blockBoundingGeometry(block).translated(contentOffset()).left();
+        for (int level = 1; level <= guides; ++level) {
+          const int x = qRound(left + step * static_cast<qreal>(level));
+          painter.drawLine(x, top, x, bottom);
+        }
+      }
+      block = block.next();
+      top = bottom;
+      bottom = top + qRound(blockBoundingRect(block).height());
+    }
+  }
+
   void keyPressEvent(QKeyEvent *event) override {
+    const Qt::KeyboardModifiers modifiers = event->modifiers();
+    if ((modifiers & Qt::ControlModifier) != 0 &&
+        (modifiers & (Qt::AltModifier | Qt::MetaModifier)) == 0 &&
+        (event->key() == Qt::Key_Plus || event->key() == Qt::Key_Equal ||
+         event->key() == Qt::Key_Minus || event->key() == Qt::Key_Underscore ||
+         event->key() == Qt::Key_0)) {
+      if (event->key() == Qt::Key_0) {
+        zoomFont(0);
+      } else if (event->key() == Qt::Key_Minus || event->key() == Qt::Key_Underscore) {
+        zoomFont(-1);
+      } else {
+        zoomFont(1);
+      }
+      return;
+    }
     if (completer_->popup()->isVisible()) {
       switch (event->key()) {
       case Qt::Key_Enter:
@@ -1025,6 +1304,8 @@ private:
   std::vector<ngl::core::Diagnostic> diagnostics_;
   QStringList hoverLines_;
   int debugLine_ = 0;
+  bool applyingSelections_ = false;
+  std::function<void(const QFont &)> fontZoomed_;
   bool indentTabs_ = false;
   int indentSpaces_ = 4;
   bool indentAdjusting_ = false;

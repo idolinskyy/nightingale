@@ -1,6 +1,7 @@
 #pragma once
 
 #include "core/diagnostic.hpp"
+#include "core/drawing.hpp"
 
 #include <atomic>
 #include <cstdint>
@@ -72,17 +73,18 @@ public:
 
   [[nodiscard]] RunResult run(std::string_view source, std::ostream &output,
                               const std::atomic<bool> *stop = nullptr,
-                              std::istream *input = nullptr, std::string_view entryPath = {}) const;
+                              std::istream *input = nullptr, std::string_view entryPath = {},
+                              Drawing *drawing = nullptr) const;
 
   [[nodiscard]] RunResult runDebug(std::string_view source, std::ostream &output,
                                    const DebugOptions &options, DebugCallback callback,
                                    const std::atomic<bool> *stop = nullptr,
-                                   std::istream *input = nullptr,
-                                   std::string_view entryPath = {}) const;
+                                   std::istream *input = nullptr, std::string_view entryPath = {},
+                                   Drawing *drawing = nullptr) const;
 
   [[nodiscard]] RunResult evaluate(std::string_view line, Session &session, std::ostream &output,
                                    const std::atomic<bool> *stop = nullptr,
-                                   std::istream *input = nullptr) const;
+                                   std::istream *input = nullptr, Drawing *drawing = nullptr) const;
 
   [[nodiscard]] RunResult disassemble(std::string_view source, std::ostream &output,
                                       std::string_view entryPath = {}) const;
@@ -91,7 +93,8 @@ public:
                                              std::string_view entryPath = {}) const;
   [[nodiscard]] RunResult runBytecode(std::string_view bytes, std::ostream &output,
                                       const std::atomic<bool> *stop = nullptr,
-                                      std::istream *input = nullptr) const;
+                                      std::istream *input = nullptr,
+                                      Drawing *drawing = nullptr) const;
   [[nodiscard]] RunResult disassembleBytecode(std::string_view bytes, std::ostream &output) const;
   [[nodiscard]] BytecodeListing listBytecode(std::string_view bytes) const;
 };

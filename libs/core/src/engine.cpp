@@ -162,32 +162,33 @@ std::optional<Symbol> Engine::declaration(std::string_view source, int line, int
 }
 
 RunResult Engine::run(std::string_view source, std::ostream &output, const std::atomic<bool> *stop,
-                      std::istream *input, std::string_view entryPath) const {
+                      std::istream *input, std::string_view entryPath, Drawing *drawing) const {
   const CompileResult compiled =
     compileSource(source, nullptr, nullptr, nullptr, false, false, entryPath);
   if (!compiled.ok) {
     return fromCompile(compiled);
   }
   std::vector<Value> globals(compiled.program.globalNames.size());
-  return fromExec(execute(compiled.program, globals, output, input, stop));
+  return fromExec(execute(compiled.program, globals, output, input, stop, drawing));
 }
 
 RunResult Engine::runDebug(std::string_view source, std::ostream &output,
                            const DebugOptions &options, DebugCallback callback,
                            const std::atomic<bool> *stop, std::istream *input,
-                           std::string_view entryPath) const {
+                           std::string_view entryPath, Drawing *drawing) const {
   const CompileResult compiled =
     compileSource(source, nullptr, nullptr, nullptr, false, false, entryPath);
   if (!compiled.ok) {
     return fromCompile(compiled);
   }
   std::vector<Value> globals(compiled.program.globalNames.size());
-  return fromExec(
-    executeDebug(compiled.program, globals, output, input, stop, options, std::move(callback)));
+  return fromExec(executeDebug(compiled.program, globals, output, input, stop, options,
+                               std::move(callback), drawing));
 }
 
 RunResult Engine::evaluate(std::string_view line, Session &session, std::ostream &output,
-                           const std::atomic<bool> *stop, std::istream *input) const {
+                           const std::atomic<bool> *stop, std::istream *input,
+                           Drawing *drawing) const {
   Session::State &state = *session.state_;
   state.buffer.append(line);
   if (state.buffer.empty() || state.buffer.back() != '\n') {
@@ -206,9 +207,16 @@ RunResult Engine::evaluate(std::string_view line, Session &session, std::ostream
   if (state.globals.size() < compiled.program.globalNames.size()) {
     state.globals.resize(compiled.program.globalNames.size());
   }
-  RunResult result = fromExec(execute(compiled.program, state.globals, output, input, stop));
+  RunResult result =
+    fromExec(execute(compiled.program, state.globals, output, input, stop, drawing));
   state.functions = compiled.program.functions;
   state.globalNames = compiled.program.globalNames;
+  state.globals.resize(state.globalNames.size());
+  while (!state.globalNames.empty() && !state.globalNames.back().empty() &&
+         state.globalNames.back().front() == '$') {
+    state.globalNames.pop_back();
+    state.globals.pop_back();
+  }
   state.fieldSymbols = compiled.program.fieldSymbols;
   state.shapes = compiled.program.shapes;
   state.methodNames = compiled.program.methodNames;
@@ -244,7 +252,8 @@ BytecodeResult Engine::buildBytecode(std::string_view source, std::string_view e
 }
 
 RunResult Engine::runBytecode(std::string_view bytes, std::ostream &output,
-                              const std::atomic<bool> *stop, std::istream *input) const {
+                              const std::atomic<bool> *stop, std::istream *input,
+                              Drawing *drawing) const {
   const BytecodeImage image = decodeBytecode(bytes);
   if (!image.ok) {
     RunResult result;
@@ -253,7 +262,7 @@ RunResult Engine::runBytecode(std::string_view bytes, std::ostream &output,
     return result;
   }
   std::vector<Value> globals(image.program.globalNames.size());
-  return fromExec(execute(image.program, globals, output, input, stop));
+  return fromExec(execute(image.program, globals, output, input, stop, drawing));
 }
 
 RunResult Engine::disassembleBytecode(std::string_view bytes, std::ostream &output) const {

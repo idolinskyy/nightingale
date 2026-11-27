@@ -6,6 +6,7 @@
 #include "../apps/gui/src/line_highlighter.hpp"
 #include "../apps/gui/src/live_input.hpp"
 #include "../apps/gui/src/recent_files.hpp"
+#include "../apps/gui/src/run_console.hpp"
 #include "../apps/gui/src/run_program.hpp"
 #include "../apps/gui/src/source_checker.hpp"
 #include "../apps/gui/src/ui_icons.hpp"
@@ -1353,6 +1354,166 @@ TEST_CASE("Sealing live input ends a waiting read with an empty line", "[gui]") 
   sealer.join();
   REQUIRE(result.status == ngl::core::RunStatus::Ok);
   REQUIRE(output.str() == "\n");
+}
+
+TEST_CASE("Editor session stores only real paths", "[gui]") {
+  const EditorSession session = collectEditorSession(
+    {QStringLiteral("/tmp/а.слв"), QString(), QStringLiteral("/tmp/б.слв")}, 2);
+  REQUIRE(session.paths.size() == 2);
+  REQUIRE(session.paths.at(0) == QStringLiteral("/tmp/а.слв"));
+  REQUIRE(session.paths.at(1) == QStringLiteral("/tmp/б.слв"));
+  REQUIRE(session.current == 1);
+  const EditorSession examples = collectEditorSession({QString(), QString()}, 1);
+  REQUIRE(examples.paths.isEmpty());
+  REQUIRE(examples.current == 0);
+}
+
+TEST_CASE("Run console echoes input and keeps a debug tree", "[gui]") {
+  REQUIRE(echoSubmittedInput("") == "› \n");
+  REQUIRE(echoSubmittedInput("Олена") == "› Олена\n");
+  REQUIRE(echoSubmittedInput("а\nб\n") == "› а\n› б\n");
+  const std::string merged = mergeProgramOutput(
+    "Як вас звати?\nВітаю\n",
+    {InputEcho{std::string("Як вас звати?\n").size(), echoSubmittedInput("Олена")}});
+  REQUIRE(merged == "Як вас звати?\n› Олена\nВітаю\n");
+  REQUIRE_FALSE(acceptsProgramInput(true, false));
+  REQUIRE(acceptsProgramInput(true, true));
+  REQUIRE(acceptsProgramInput(false, false));
+  InputHistory history;
+  history.push("перше");
+  history.push("друге");
+  REQUIRE(history.older("") == std::optional<std::string>("друге"));
+  REQUIRE(history.older("друге") == std::optional<std::string>("перше"));
+  REQUIRE(history.older("перше") == std::optional<std::string>("перше"));
+  REQUIRE(history.newer() == std::optional<std::string>("друге"));
+  REQUIRE(history.newer() == std::optional<std::string>(""));
+
+  qputenv("QT_QPA_PLATFORM", "offscreen");
+  int argc = 1;
+  char applicationName[] = "debug-tree";
+  char *argv[] = {applicationName, nullptr};
+  QApplication application(argc, argv);
+  QTreeWidget tree;
+  ngl::core::DebugSnapshot snapshot;
+  snapshot.path = "гра.слв";
+  snapshot.globals.push_back({"рахунок", "число", "3"});
+  ngl::core::DebugFrame caller;
+  caller.name = "основний";
+  caller.line = 1;
+  caller.callLine = 4;
+  caller.locals.push_back({"ім'я", "текст", "Олена"});
+  ngl::core::DebugFrame current;
+  current.name = "хід";
+  current.line = 9;
+  current.callLine = 6;
+  current.locals.push_back({"крок", "число", "2"});
+  snapshot.stack.push_back(caller);
+  snapshot.stack.push_back(current);
+  fillDebugTree(&tree, snapshot);
+  REQUIRE(tree.topLevelItemCount() == 3);
+  REQUIRE(tree.topLevelItem(0)->text(0) == QStringLiteral("Загальні"));
+  REQUIRE(tree.topLevelItem(0)->child(0)->data(0, Qt::UserRole).toString() == QStringLiteral("3"));
+  REQUIRE(tree.topLevelItem(1)->data(0, Qt::UserRole + 1).toInt() == 4);
+  REQUIRE(tree.topLevelItem(2)->data(0, Qt::UserRole + 1).toInt() == 9);
+  REQUIRE(tree.topLevelItem(2)->child(0)->data(0, Qt::UserRole).toString() == QStringLiteral("2"));
+  fillDebugTree(&tree, snapshot);
+  REQUIRE(tree.topLevelItemCount() == 3);
+}
+
+TEST_CASE("Editor canvas marks the line, the indent, and matching words", "[gui]") {
+  qputenv("QT_QPA_PLATFORM", "offscreen");
+  int argc = 1;
+  char applicationName[] = "canvas-test";
+  char *argv[] = {applicationName, nullptr};
+  QApplication application(argc, argv);
+  CodeEditor editor;
+  editor.setPlainText(QStringLiteral("якщо так тоді\n  якщо так тоді\n  кінець.\nкінець.\n"));
+  QTextCursor cursor = editor.textCursor();
+  cursor.movePosition(QTextCursor::Start);
+  editor.setTextCursor(cursor);
+  editor.applySelections();
+  const QColor paper = editor.palette().color(QPalette::Base);
+  bool current = false;
+  for (const QTextEdit::ExtraSelection &selection : editor.extraSelections()) {
+    if (selection.format.property(QTextFormat::FullWidthSelection).toBool() &&
+        selection.format.background().color() == currentLineBand(paper)) {
+      current = true;
+    }
+    REQUIRE(selection.format.background().color() != debugBand(paper));
+  }
+  REQUIRE(current);
+  REQUIRE(currentLineBand(paper) != debugBand(paper));
+  REQUIRE(matchBand(paper) != currentLineBand(paper));
+  editor.setDebugLine(4);
+  cursor.movePosition(QTextCursor::Start);
+  editor.setTextCursor(cursor);
+  editor.applySelections();
+  bool paused = false;
+  current = false;
+  for (const QTextEdit::ExtraSelection &selection : editor.extraSelections()) {
+    if (!selection.format.property(QTextFormat::FullWidthSelection).toBool()) {
+      continue;
+    }
+    if (selection.format.background().color() == debugBand(paper)) {
+      paused = true;
+    }
+    if (selection.format.background().color() == currentLineBand(paper)) {
+      current = true;
+    }
+  }
+  REQUIRE(paused);
+  REQUIRE(current);
+  REQUIRE(editor.indentGuideCount(QStringLiteral("        текст")) == 2);
+  REQUIRE(editor.indentGuideCount(QStringLiteral("текст")) == 0);
+  editor.setIndent(false, 2);
+  REQUIRE(editor.indentGuideCount(QStringLiteral("    текст")) == 2);
+  const auto opener = editor.pairedSpanAt(1, 1);
+  REQUIRE(opener.has_value());
+  REQUIRE(opener->match.line == 4);
+  const auto inner = editor.pairedSpanAt(2, 3);
+  REQUIRE(inner.has_value());
+  REQUIRE(inner->match.line == 3);
+  editor.setPlainText(QStringLiteral("написати (1).\n"));
+  const auto parenthesis = editor.pairedSpanAt(1, 10);
+  REQUIRE(parenthesis.has_value());
+  REQUIRE(parenthesis->match.column == 12);
+  QFont font = editor.font();
+  font.setPointSize(12);
+  editor.setFont(font);
+  int saved = 0;
+  editor.setFontZoomHandler([&saved](const QFont &zoomed) { saved = zoomed.pointSize(); });
+  editor.zoomFont(1);
+  REQUIRE(editor.font().pointSize() == 13);
+  REQUIRE(saved == 13);
+  editor.zoomFont(80);
+  REQUIRE(editor.font().pointSize() == 72);
+  editor.zoomFont(-80);
+  REQUIRE(editor.font().pointSize() == 6);
+  editor.zoomFont(0);
+  REQUIRE(editor.font().pointSize() == 12);
+  editor.show();
+  editor.update();
+  application.processEvents();
+}
+
+TEST_CASE("Editor search can match case and whole words", "[gui]") {
+  qputenv("QT_QPA_PLATFORM", "offscreen");
+  int argc = 1;
+  char applicationName[] = "search-flags";
+  char *argv[] = {applicationName, nullptr};
+  QApplication application(argc, argv);
+  CodeEditor editor;
+  editor.setPlainText(QStringLiteral("Альфа альфа\nфа"));
+  QTextCursor cursor = editor.textCursor();
+  cursor.movePosition(QTextCursor::Start);
+  editor.setTextCursor(cursor);
+  REQUIRE(editor.findText(QStringLiteral("альфа"), false, true, false));
+  REQUIRE(editor.textCursor().selectedText() == QStringLiteral("альфа"));
+  cursor.movePosition(QTextCursor::Start);
+  editor.setTextCursor(cursor);
+  REQUIRE(editor.findText(QStringLiteral("фа"), false, false, true));
+  REQUIRE(editor.textCursor().selectedText() == QStringLiteral("фа"));
+  REQUIRE(editor.textCursor().blockNumber() == 1);
 }
 
 TEST_CASE("Editor indents a new line and a closing word", "[gui]") {

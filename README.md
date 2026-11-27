@@ -107,7 +107,9 @@ identify the reported position, while `span` covers the relevant token,
 expression, or sentence. `--розібрати` shows both. Internal loop slots appear
 as `<службове>`, not as user-defined names.
 The command and editor error list also show nonempty diagnostic ranges as
-`start_line:column-end_line:column`.
+`start_line:column-end_line:column`. A runtime error inside an action adds
+`виклик з «ім'я»` lines, nearest caller first. The editor opens the failing
+line and can jump to each call.
 
 The compiler can fold constant numeric, logical, and comparison expressions.
 Calls, input, division by zero, and computations that do not yield a finite
@@ -131,7 +133,8 @@ Latin letters, excluding keywords and internal names such as `$межа`. It use
 `stem`, never spelling suggestions. Each form may have multiple stems, but a
 reference and a declared name must have exactly one stem in common. Multiple
 common stems, or multiple matching names in one group, produce
-`Неоднозначне ім'я` rather than a guess. If no declared name matches, the name
+`Неоднозначне ім'я`, names the declarations that collided and their lines,
+rather than a guess. If no declared name matches, the name
 remains unknown. At the dictionary stage local names take precedence over
 globals, and globals over actions.
 
@@ -239,6 +242,11 @@ create a cycle through a record is rejected.
 byte. Indices start at one; zero, fractional, empty, out-of-range indices and
 non-text values produce runtime errors. A grapheme consisting of several code
 points, such as a letter followed by a combining mark, occupies several positions.
+`підрядок з «Соловей» та 1 та 4` takes a slice with both ends included.
+`замінити з тексту та «а» та «б»` replaces every occurrence.
+`розділити з тексту та «,»` returns a list; an empty separator or an empty
+search text is an error. `великими` and `малими` change the case of Ukrainian
+and Latin letters. `починається` and `закінчується` return `так` or `ні`.
 
 A record template declares actions. `себе` and `собі` are the same receiver, and the caller does not pass it:
 
@@ -253,7 +261,7 @@ A record template declares actions. `себе` and `собі` are the same recei
 зсунути у а з dx = 3 та dy = 1.
 ```
 
-`точка з x 1 та y 2` builds a record of that template. A bare `запис з` has no actions.
+`точка з x 1 та y 2` builds a record of that template. `нехай точка це запис з x 2 та y 5` next to that template sets the initial fields, and `нехай а це точка` builds a new record from them. Without that sample, fields mentioned in the actions start as `порожнє`. Without a template, `нехай точка це запис з …` stays one shared record and has no actions.
 The same action name may exist on two templates; the body comes from the value's template.
 A program that contains a template is stored as bytecode version 3. A program without one stays version 1 or 2.
 
@@ -270,17 +278,24 @@ The language server is the separate `nightingale-lsp` command.
 
 ```sh
 ./build/gui/apps/cli/nightingale examples/привітання.слв
+./build/gui/apps/cli/nightingale --перевірити examples/привітання.слв
+./build/gui/apps/cli/nightingale --форматувати examples/привітання.слв
 ./build/gui/apps/cli/nightingale --зібрати examples/привітання.слв
 ./build/gui/apps/cli/nightingale --розібрати examples/привітання.слвб
 ./build/gui/apps/cli/nightingale examples/привітання.слвб
+./build/gui/apps/cli/nightingale --введення відповіді.txt examples/введення.слв
 ./build/gui/apps/cli/nightingale examples/чек.слв
 ./build/gui/apps/cli/nightingale
 ```
 
-With no arguments the command reads a line at a time and remembers names.
-`…` means the sentence is still open. `скасувати` drops that unfinished text.
-Internal loop slots such as `$межа` are not reclaimed during a long session.
-`--допомога` prints the usage.
+`--перевірити` compiles a source file without running it and returns status 1
+when there are errors. `--форматувати` writes the aligned text to standard
+output and writes nothing when the text does not parse. `--введення` supplies
+`прочитати` from a file; during `--налагоджувати` the debugger commands stay
+on the terminal. With no arguments the command reads a line at a time and
+remembers names. `…` means the sentence is still open. `скасувати` drops that
+unfinished text. An internal loop slot such as `$межа` is reused by the next sentence, and
+trailing slots of that kind are released after the sentence. `--допомога` prints the usage.
 
 ## Input And Library
 
@@ -307,6 +322,18 @@ A zero divisor, a negative square-root argument, a non-integer or reversed
 random bound, or an incorrect argument type is an error. Unary
 `округлити`, `модуль`, `квадратний-корінь`, `донизу`, `догори`, and
 `сіяти` also work without `з`.
+The pen belongs to the run. `опустити перо.` and `підняти перо.` control the
+trail. `колір пера «синій».` takes a name or `#rrggbb`. `товщина пера 4.`
+sets a positive line width. `полотно 400 на 400.` sets the canvas once, at the top
+level of the program, and moves the pen to its center. Without that sentence the
+canvas is 640 by 480.
+`уперед 80.`, `назад 40.`, `праворуч 90.`, and
+`ліворуч 90.` move and turn. `додому.` returns the pen to the center, facing
+up. `очистити малюнок.` clears the picture and homes the pen. The canvas keeps
+its proportions. The editor opens the picture in its own
+window, and `nightingale --малюнок файл.svg програма.слв` writes SVG when the pen
+has drawn. The same source produces the same segments. A user name hides these
+actions.
 `нехай елемент 2 у числах це 9.` writes a list element. `нехай елемент це 4.`
 remains a name declaration. Name forms not matched by the previous rules may be recognized
 using the Hunspell dictionary.
@@ -373,12 +400,28 @@ argument count. Completion does not open inside strings or comments. F12 or “�
 оголошення” finds the declaration under the cursor; ambiguous or unknown
 names are not guessed.
 
-“Редагування → Знайти” (`Ctrl+F`) opens case-insensitive forward/backward
-search with wrapping. The search toolbar can replace the current match or all matches. “Редагування → Форматувати” (`Ctrl+Shift+I`) normalizes
+“Редагування → Знайти” (`Ctrl+F`) opens forward/backward search with wrapping
+and a “3 з 12” counter. Case and whole-word matching stay off until their
+boxes are checked. The search toolbar can replace the current match or all
+matches. `Ctrl+G` jumps to a line, and `F8` / `Shift+F8` move between errors.
+The “Зміст” side list shows actions, records, and values. The error tab shows
+how many there are. “Редагування → Форматувати” (`Ctrl+Shift+I`) normalizes
 block indentation and spacing between tokens. It preserves name spelling,
 quoted text, comments, and periods. The block width comes from the editor settings:
 spaces or a tab. The default is four spaces.
-Syntactically invalid text is not changed, and the engine checks that the
+Syntactically invalid text is not changed. The current line has a quiet background,
+separate from the debug pause. Indent guides follow the indent width. The cursor
+highlights a matching `якщо`, `поки`, `для`, `дія`, `кінець`, or parenthesis.
+`Ctrl++`, `Ctrl+-`, and `Ctrl+0` zoom the font between 6 and 72 points and save it.
+Submitted input is echoed in the output with “›”. Up and down recall lines from
+the current run only, and the input field can be resized. While debugging is
+paused, Enter submits a line only when the program is waiting on `прочитати`.
+The values tab is a tree of globals and frames; clicking a frame jumps to its
+line, and a value can be copied. An empty window shows a start screen with a new
+file, recent texts, and a few examples. Saved paths reopen; examples that have
+no path of their own are not stored as files. The unsaved-changes prompt stays.
+The toolbar shows labels beside run, stop, and debug.
+The engine checks that the
 formatted token sequence is unchanged. Formatting is one undoable edit and
 its result is discarded if the text changed while formatting was running.
 

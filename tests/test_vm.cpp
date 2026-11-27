@@ -413,6 +413,7 @@ TEST_CASE("Constant folding preserves side effects and runtime errors", "[vm]") 
   result = run("написати 1 поділити на 0.\n", output);
   REQUIRE(result.status == ngl::core::RunStatus::Error);
   REQUIRE(result.diagnostics.front().message.find("Ділення на нуль") != std::string::npos);
+  REQUIRE(result.diagnostics.front().calls.empty());
   std::istringstream untouched("залишилось\n");
   result = run("написати ні і прочитати.\nнаписати так або прочитати.\n", output, &untouched);
   REQUIRE(result.status == ngl::core::RunStatus::Ok);
@@ -424,6 +425,95 @@ TEST_CASE("Constant folding preserves side effects and runtime errors", "[vm]") 
   result = run("написати " + large + " помножити на " + large + ".\n", output);
   REQUIRE(result.status == ngl::core::RunStatus::Error);
   REQUIRE(result.diagnostics.front().message.find("Результат обчислення") != std::string::npos);
+}
+
+TEST_CASE("Runtime error reports the callers around the failing action", "[vm]") {
+  std::string output;
+  const auto result = run("дія дно дає\n"
+                          "    повернути 1 поділити на 0.\n"
+                          "кінець.\n"
+                          "дія середина дає\n"
+                          "    повернути дно.\n"
+                          "кінець.\n"
+                          "середина.\n",
+                          output);
+  REQUIRE(result.status == ngl::core::RunStatus::Error);
+  REQUIRE(result.diagnostics.size() == 1);
+  const auto &diagnostic = result.diagnostics.front();
+  REQUIRE(diagnostic.line == 2);
+  REQUIRE(diagnostic.message.find("Ділення на нуль") != std::string::npos);
+  REQUIRE(diagnostic.calls.size() == 2);
+  REQUIRE(diagnostic.calls[0].name == "середина");
+  REQUIRE(diagnostic.calls[0].line == 5);
+  REQUIRE(diagnostic.calls[1].name == "основний");
+  REQUIRE(diagnostic.calls[1].line == 7);
+  const std::string text = ngl::core::formatDiagnostic(diagnostic);
+  REQUIRE(text.find("виклик з «середина», рядок 5") != std::string::npos);
+  REQUIRE(text.find("виклик з «основний», рядок 7") != std::string::npos);
+}
+
+TEST_CASE("Text actions slice, replace, split and change case", "[vm]") {
+  std::string output;
+  const auto result = run("написати підрядок з «Соловей» та 1 та 4.\n"
+                          "написати замінити з «Соловей» та «о» та «а».\n"
+                          "написати великими з «їжак».\n"
+                          "написати малими з «ҐАЗ».\n"
+                          "написати починається з «Соловей» та «Со».\n"
+                          "написати закінчується з «Соловей» та «ей».\n"
+                          "написати починається з «Соловей» та «».\n"
+                          "нехай частини це розділити з «а,б,» та «,».\n"
+                          "написати елемент 1 у частинах.\n"
+                          "написати елемент 2 у частинах.\n"
+                          "написати кількість частин.\n"
+                          "нехай підрядок це 4.\n"
+                          "написати підрядок.\n",
+                          output);
+  REQUIRE(result.status == ngl::core::RunStatus::Ok);
+  REQUIRE(output == "Соло\nСалавей\nЇЖАК\nґаз\nтак\nтак\nтак\nа\nб\n3\n4\n");
+
+  const auto bounds = run("написати підрядок з «аб» та 1 та 3.\n", output);
+  REQUIRE(bounds.status == ngl::core::RunStatus::Error);
+  REQUIRE(bounds.diagnostics.front().message.find("Індекс літери") != std::string::npos);
+  const auto empty = run("написати підрядок з «» та 1 та 1.\n", output);
+  REQUIRE(empty.status == ngl::core::RunStatus::Error);
+  const auto separator = run("написати розділити з «аб» та «».\n", output);
+  REQUIRE(separator.status == ngl::core::RunStatus::Error);
+  REQUIRE(separator.diagnostics.front().message.find("Порожній роздільник") != std::string::npos);
+  const auto needle = run("написати замінити з «аб» та «» та «в».\n", output);
+  REQUIRE(needle.status == ngl::core::RunStatus::Error);
+  REQUIRE(needle.diagnostics.front().message.find("Порожній шуканий текст") != std::string::npos);
+  const auto kind = run("написати великими з 1.\n", output);
+  REQUIRE(kind.status == ngl::core::RunStatus::Error);
+  REQUIRE(kind.diagnostics.front().message.find("Очікувався текст") != std::string::npos);
+}
+
+TEST_CASE("Dialogue reuses internal loop slots", "[vm]") {
+  std::vector<std::string> names;
+  for (int turn = 0; turn < 5; ++turn) {
+    const auto compiled =
+      ngl::core::compileSource("для кожного n від 1 до 2\n    написати n.\nкінець.\n", nullptr,
+                               &names, nullptr, true, false);
+    REQUIRE(compiled.ok);
+    names = compiled.program.globalNames;
+  }
+  REQUIRE(names.size() == 2);
+
+  ngl::core::Engine engine;
+  ngl::core::Session session;
+  std::ostringstream output;
+  for (int turn = 0; turn < 8; ++turn) {
+    const auto step =
+      engine.evaluate("для кожного n від 1 до 1\n    написати n.\nкінець.", session, output);
+    REQUIRE(step.status == ngl::core::RunStatus::Ok);
+  }
+  output.str("");
+  output.clear();
+  REQUIRE(engine.evaluate("нехай збережено це 7.", session, output).status ==
+          ngl::core::RunStatus::Ok);
+  REQUIRE(
+    engine.evaluate("для кожного n від 1 до 1\n    написати збережено.\nкінець.", session, output)
+      .status == ngl::core::RunStatus::Ok);
+  REQUIRE(output.str() == "7\n");
 }
 
 TEST_CASE("Local slots are reused only when values are no longer live", "[vm]") {
@@ -1091,6 +1181,10 @@ TEST_CASE("Dictionary resolves declared names without changing unknown-name diag
   REQUIRE(result.status == ngl::core::RunStatus::Error);
   REQUIRE(result.diagnostics.front().message.find("Неоднозначне") != std::string::npos);
   REQUIRE(result.diagnostics.front().message.find("нозі") != std::string::npos);
+  REQUIRE(result.diagnostics.front().message.find("нога") != std::string::npos);
+  REQUIRE(result.diagnostics.front().message.find("ніг") != std::string::npos);
+  REQUIRE(result.diagnostics.front().message.find("рядок 1") != std::string::npos);
+  REQUIRE(result.diagnostics.front().message.find("рядок 2") != std::string::npos);
   REQUIRE(result.diagnostics.front().line == 3);
   result = run("нехай вікно це 7.\nнехай вікон це 9.\nнаписати вікно, вікон, вікнами.\n", output);
   REQUIRE(result.status == ngl::core::RunStatus::Ok);
@@ -1120,6 +1214,8 @@ TEST_CASE("Dictionary resolves a single shared stem across multiple analyses", "
     const auto ambiguous = run("нехай точка це 7.\nнаписати точок.\n", output);
     REQUIRE(ambiguous.status == ngl::core::RunStatus::Error);
     REQUIRE(ambiguous.diagnostics.front().message.find("Неоднозначне") != std::string::npos);
+    REQUIRE(ambiguous.diagnostics.front().message.find("точка") != std::string::npos);
+    REQUIRE(ambiguous.diagnostics.front().message.find("рядок 1") != std::string::npos);
     const auto multipleNames =
       run("нехай точка це 7.\nнехай точок це 8.\nнаписати точці.\n", output);
     REQUIRE(multipleNames.status == ngl::core::RunStatus::Error);
@@ -2098,4 +2194,198 @@ TEST_CASE("Record fields, methods and list operations") {
   const auto plainVersion = static_cast<unsigned char>(plainImage.bytes.at(4));
   REQUIRE((plainVersion == ngl::core::kBytecodeVersion ||
            plainVersion == ngl::core::kBytecodeCompressedVersion));
+}
+
+TEST_CASE("Turtle pen draws the same segments", "[vm]") {
+  const auto near = [](double value, double expected) {
+    REQUIRE(value > expected - 0.001);
+    REQUIRE(value < expected + 0.001);
+  };
+  ngl::core::Engine engine;
+  ngl::core::Drawing drawing;
+  std::ostringstream output;
+  const char *program = "колір пера «синій».\n"
+                        "уперед 80.\n"
+                        "підняти перо.\n"
+                        "уперед 10.\n"
+                        "опустити перо.\n"
+                        "праворуч 90.\n"
+                        "уперед 40.\n";
+  const auto result = engine.run(program, output, nullptr, nullptr, {}, &drawing);
+  REQUIRE(result.status == ngl::core::RunStatus::Ok);
+  const auto segments = drawing.segments();
+  REQUIRE(segments.size() == 2);
+  near(segments[0].x1, 320);
+  near(segments[0].y1, 240);
+  near(segments[0].x2, 320);
+  near(segments[0].y2, 160);
+  REQUIRE(segments[0].color == 0x2563EB);
+  REQUIRE(segments[0].width == 2);
+  near(segments[1].x1, 320);
+  near(segments[1].y1, 150);
+  near(segments[1].x2, 360);
+  near(segments[1].y2, 150);
+  const std::string svg = ngl::core::drawingSvg(segments, drawing.width(), drawing.height());
+  REQUIRE(drawing.width() == 640);
+  REQUIRE(drawing.height() == 480);
+  REQUIRE(svg.find("width=\"640\"") != std::string::npos);
+  REQUIRE(svg.find("height=\"480\"") != std::string::npos);
+  REQUIRE(svg.find("x1=\"320\"") != std::string::npos);
+  REQUIRE(svg.find("stroke=\"#2563eb\"") != std::string::npos);
+  REQUIRE(svg.find("stroke-width=\"2\"") != std::string::npos);
+  REQUIRE(ngl::core::drawingSvg({}).empty());
+  ngl::core::Drawing again;
+  std::ostringstream repeated;
+  REQUIRE(engine.run(program, repeated, nullptr, nullptr, {}, &again).status ==
+          ngl::core::RunStatus::Ok);
+  REQUIRE(again.segments() == segments);
+
+  ngl::core::Drawing cleared;
+  std::ostringstream clearOutput;
+  REQUIRE(engine
+            .run("уперед 10.\nочистити малюнок.\nуперед 5.\n", clearOutput, nullptr, nullptr, {},
+                 &cleared)
+            .status == ngl::core::RunStatus::Ok);
+  REQUIRE(cleared.segments().size() == 1);
+  near(cleared.segments()[0].y1, 240);
+  near(cleared.segments()[0].y2, 235);
+
+  ngl::core::Drawing home;
+  std::ostringstream homeOutput;
+  REQUIRE(engine
+            .run("уперед 30.\nдодому.\nколір пера «#ff00aa».\nуперед 10.\n", homeOutput, nullptr,
+                 nullptr, {}, &home)
+            .status == ngl::core::RunStatus::Ok);
+  REQUIRE(home.segments().size() == 2);
+  REQUIRE(home.segments()[1].color == 0xFF00AA);
+  near(home.segments()[1].y1, 240);
+
+  std::ostringstream hidden;
+  const auto shadow = engine.run("нехай уперед це 4.\nуперед 80.\n", hidden);
+  REQUIRE(shadow.status == ngl::core::RunStatus::Error);
+  REQUIRE(shadow.diagnostics.front().message.find("не є дією") != std::string::npos);
+
+  std::ostringstream owned;
+  ngl::core::Drawing quiet;
+  const auto own = engine.run("дія уперед з відстані дає\n"
+                              "повернути відстані.\n"
+                              "кінець.\n"
+                              "уперед 5.\n"
+                              "написати «готово».\n",
+                              owned, nullptr, nullptr, {}, &quiet);
+  REQUIRE(own.status == ngl::core::RunStatus::Ok);
+  REQUIRE(owned.str() == "готово\n");
+  REQUIRE(quiet.empty());
+
+  std::ostringstream badOutput;
+  ngl::core::Drawing thick;
+  std::ostringstream thickOutput;
+  REQUIRE(
+    engine.run("товщина пера 5.\nуперед 10.\n", thickOutput, nullptr, nullptr, {}, &thick).status ==
+    ngl::core::RunStatus::Ok);
+  REQUIRE(thick.segments().size() == 1);
+  REQUIRE(thick.segments()[0].width == 5);
+  REQUIRE(ngl::core::drawingSvg(thick.segments(), thick.width(), thick.height())
+            .find("stroke-width=\"5\"") != std::string::npos);
+  ngl::core::Drawing sized;
+  std::ostringstream sizedOutput;
+  REQUIRE(engine.run("полотно 200 на 100.\nуперед 10.\n", sizedOutput, nullptr, nullptr, {}, &sized)
+            .status == ngl::core::RunStatus::Ok);
+  REQUIRE(sized.width() == 200);
+  REQUIRE(sized.height() == 100);
+  REQUIRE(sized.segments().size() == 1);
+  near(sized.segments()[0].x1, 100);
+  near(sized.segments()[0].y1, 50);
+  near(sized.segments()[0].x2, 100);
+  near(sized.segments()[0].y2, 40);
+  const std::string sizedSvg =
+    ngl::core::drawingSvg(sized.segments(), sized.width(), sized.height());
+  REQUIRE(sizedSvg.find("width=\"200\"") != std::string::npos);
+  REQUIRE(sizedSvg.find("height=\"100\"") != std::string::npos);
+  REQUIRE(sizedSvg.find("viewBox=\"0 0 200 100\"") != std::string::npos);
+  ngl::core::Drawing kept;
+  REQUIRE(engine
+            .run("уперед 10.\nполотно 200 на 100.\nуперед 10.\n", sizedOutput, nullptr, nullptr, {},
+                 &kept)
+            .status == ngl::core::RunStatus::Ok);
+  REQUIRE(kept.segments().size() == 2);
+  near(kept.segments()[1].x1, 100);
+  near(kept.segments()[1].y1, 50);
+  std::ostringstream twice;
+  const auto secondCanvas = engine.run("полотно 200 на 100.\nполотно 300 на 300.\n", twice);
+  REQUIRE(secondCanvas.status == ngl::core::RunStatus::Error);
+  REQUIRE(secondCanvas.diagnostics.front().message.find("один раз") != std::string::npos);
+  std::ostringstream nested;
+  const auto inside = engine.run("якщо так тоді\nполотно 200 на 100.\nкінець.\n", nested);
+  REQUIRE(inside.status == ngl::core::RunStatus::Error);
+  REQUIRE(inside.diagnostics.front().message.find("верхньому рівні") != std::string::npos);
+  std::ostringstream badCanvas;
+  const auto zeroCanvas = engine.run("полотно 0 на 10.\n", badCanvas);
+  REQUIRE(zeroCanvas.status == ngl::core::RunStatus::Error);
+  REQUIRE(zeroCanvas.diagnostics.front().message.find("додатними числами") != std::string::npos);
+  std::ostringstream thin;
+  const auto zero = engine.run("товщина пера 0.\n", thin);
+  REQUIRE(zero.status == ngl::core::RunStatus::Error);
+  REQUIRE(zero.diagnostics.front().message.find("додатним числом") != std::string::npos);
+
+  const auto bad = engine.run("колір пера «фіолетовий».\n", badOutput);
+  REQUIRE(bad.status == ngl::core::RunStatus::Error);
+  REQUIRE(bad.diagnostics.front().message.find("Невідомий колір") != std::string::npos);
+}
+
+TEST_CASE("A record template and its sample agree", "[vm]") {
+  ngl::core::Engine engine;
+  const char *templated = R"(запис точка має
+    дія зсунути з dx та dy дає
+        нехай поле x у собі це поле x у собі + dx.
+        нехай поле y у собі це поле y у собі + dy.
+        повернути себе.
+    кінець.
+кінець.
+нехай точка це запис з x 2 та y 5.
+нехай а це точка.
+нехай б це точка.
+написати поле x у а.
+написати поле y у а.
+зсунути у а з dx = 1 та dy = 0.
+написати поле x у а.
+написати поле x у б.
+нехай в це точка з x 9.
+написати поле x у в.
+написати поле y у в.
+)";
+  std::ostringstream sampled;
+  const auto withSample = engine.run(templated, sampled);
+  REQUIRE(withSample.status == ngl::core::RunStatus::Ok);
+  REQUIRE(sampled.str() == "2\n5\n3\n2\n9\n5\n");
+
+  const char *bare = R"(запис точка має
+    дія показати дає
+        нехай поле x у собі це поле x у собі.
+        нехай поле y у собі це поле y у собі.
+        повернути себе.
+    кінець.
+кінець.
+нехай а це точка.
+написати поле x у а.
+написати поле y у а.
+)";
+  std::ostringstream emptyFields;
+  const auto onlyTemplate = engine.run(bare, emptyFields);
+  REQUIRE(onlyTemplate.status == ngl::core::RunStatus::Ok);
+  REQUIRE(emptyFields.str() == "порожнє\nпорожнє\n");
+
+  std::ostringstream plain;
+  const auto value = engine.run("нехай точка це запис з x 2 та y 5.\n"
+                                "нехай інша це точка.\n"
+                                "нехай поле x у точка це 8.\n"
+                                "написати поле x у інша.\n",
+                                plain);
+  REQUIRE(value.status == ngl::core::RunStatus::Ok);
+  REQUIRE(plain.str() == "8\n");
+
+  std::ostringstream clash;
+  const auto hidden = engine.run("запис точка має\nкінець.\nнехай точка це 5.\n", clash);
+  REQUIRE(hidden.status == ngl::core::RunStatus::Error);
+  REQUIRE(hidden.diagnostics.front().message.find("шаблоном") != std::string::npos);
 }

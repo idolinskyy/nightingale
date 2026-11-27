@@ -8,12 +8,18 @@
 #include "line_highlighter.hpp"
 #include "live_input.hpp"
 #include "recent_files.hpp"
+#include "run_console.hpp"
 #include "run_program.hpp"
 #include "source_checker.hpp"
 #include "ui_icons.hpp"
 
+#include <algorithm>
+#include <cmath>
+
 #include <QAction>
 #include <QApplication>
+#include <QCheckBox>
+#include <QClipboard>
 #include <QCloseEvent>
 #include <QDir>
 #include <QFile>
@@ -21,24 +27,31 @@
 #include <QFileInfo>
 #include <QFont>
 #include <QFutureWatcher>
+#include <QInputDialog>
 #include <QKeyEvent>
 #include <QKeySequence>
 #include <QLabel>
 #include <QLineEdit>
 #include <QListWidget>
 #include <QMainWindow>
+#include <QMenu>
 #include <QMenuBar>
 #include <QMessageBox>
+#include <QPainter>
 #include <QPalette>
 #include <QPlainTextEdit>
+#include <QPushButton>
 #include <QSplitter>
 #include <QSplitterHandle>
+#include <QStackedWidget>
 #include <QStatusBar>
 #include <QStyle>
 #include <QTabWidget>
 #include <QTextBlock>
 #include <QTimer>
 #include <QToolBar>
+#include <QToolButton>
+#include <QTreeWidget>
 #include <QVBoxLayout>
 
 #include <atomic>
@@ -69,6 +82,86 @@ struct SharedRun {
   std::shared_ptr<LiveInput> liveInput;
   std::unique_ptr<LiveInputBuf> inputBuf;
   std::unique_ptr<std::istream> inputStream;
+  ngl::core::Drawing drawing;
+};
+
+class DrawingView : public QWidget {
+public:
+  explicit DrawingView(QWidget *parent = nullptr) : QWidget(parent) {
+    setObjectName(QStringLiteral("drawing"));
+  }
+
+  void setPicture(std::vector<ngl::core::PenSegment> segments, double canvasWidth,
+                  double canvasHeight) {
+    segments_ = std::move(segments);
+    canvasWidth_ = canvasWidth;
+    canvasHeight_ = canvasHeight;
+    update();
+  }
+
+protected:
+  void paintEvent(QPaintEvent *) override {
+    QPainter painter(this);
+    painter.fillRect(rect(), QColor(226, 232, 240));
+    painter.setRenderHint(QPainter::Antialiasing, true);
+    if (width() <= 0 || height() <= 0 || canvasWidth_ <= 0 || canvasHeight_ <= 0) {
+      return;
+    }
+    const double scale = std::min(static_cast<double>(width()) / canvasWidth_,
+                                  static_cast<double>(height()) / canvasHeight_);
+    const double originX = (static_cast<double>(width()) - canvasWidth_ * scale) / 2.0;
+    const double originY = (static_cast<double>(height()) - canvasHeight_ * scale) / 2.0;
+    painter.fillRect(QRectF(originX, originY, canvasWidth_ * scale, canvasHeight_ * scale),
+                     Qt::white);
+    const auto point = [&](double x, double y) {
+      return QPointF(originX + x * scale, originY + y * scale);
+    };
+    for (const ngl::core::PenSegment &segment : segments_) {
+      QColor color(static_cast<int>((segment.color >> 16) & 0xFF),
+                   static_cast<int>((segment.color >> 8) & 0xFF),
+                   static_cast<int>(segment.color & 0xFF));
+      const qreal stroke = std::max(1.0, segment.width * scale);
+      painter.setPen(QPen(color, stroke, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+      painter.drawLine(point(segment.x1, segment.y1), point(segment.x2, segment.y2));
+    }
+  }
+
+private:
+  std::vector<ngl::core::PenSegment> segments_;
+  double canvasWidth_ = ngl::core::Drawing::defaultWidth;
+  double canvasHeight_ = ngl::core::Drawing::defaultHeight;
+};
+
+class DrawingWindow : public QWidget {
+public:
+  explicit DrawingWindow(QWidget *parent = nullptr) : QWidget(parent, Qt::Window) {
+    setObjectName(QStringLiteral("drawingWindow"));
+    setWindowTitle(QStringLiteral("Малюнок"));
+    setAttribute(Qt::WA_QuitOnClose, false);
+    resize(static_cast<int>(ngl::core::Drawing::defaultWidth),
+           static_cast<int>(ngl::core::Drawing::defaultHeight));
+    view_ = new DrawingView(this);
+    auto *layout = new QVBoxLayout(this);
+    layout->setContentsMargins(0, 0, 0, 0);
+    layout->addWidget(view_);
+  }
+
+  void setPicture(std::vector<ngl::core::PenSegment> segments, double canvasWidth,
+                  double canvasHeight) {
+    view_->setPicture(std::move(segments), canvasWidth, canvasHeight);
+    const int nextWidth = std::max(1, static_cast<int>(std::lround(canvasWidth)));
+    const int nextHeight = std::max(1, static_cast<int>(std::lround(canvasHeight)));
+    if (nextWidth != shownWidth_ || nextHeight != shownHeight_) {
+      shownWidth_ = nextWidth;
+      shownHeight_ = nextHeight;
+      resize(nextWidth, nextHeight);
+    }
+  }
+
+private:
+  DrawingView *view_ = nullptr;
+  int shownWidth_ = static_cast<int>(ngl::core::Drawing::defaultWidth);
+  int shownHeight_ = static_cast<int>(ngl::core::Drawing::defaultHeight);
 };
 
 class SharedBuf : public std::streambuf {
@@ -128,6 +221,8 @@ public:
   explicit EditorPage(QWidget *parent = nullptr) : QWidget(parent) {}
 
   CodeEditor *editor = nullptr;
+  QStackedWidget *stack = nullptr;
+  QWidget *welcome = nullptr;
   LineHighlighter *highlighter = nullptr;
   SourceChecker *checker = nullptr;
   QString path;
@@ -139,6 +234,7 @@ public:
   bool bytecode = false;
   std::string bytes;
   std::vector<ngl::core::Diagnostic> diagnostics;
+  std::vector<ngl::core::Symbol> symbols;
 };
 
 class IdeWindow : public QMainWindow {
@@ -154,8 +250,11 @@ public:
     editors_->setMovable(true);
     output_ = new QPlainTextEdit(this);
     errors_ = new QListWidget(this);
-    debugValues_ = new QListWidget(this);
+    debugValues_ = new QTreeWidget(this);
+    debugValues_->setObjectName(QStringLiteral("debugValues"));
+    debugValues_->setHeaderHidden(true);
     debugValues_->setAlternatingRowColors(true);
+    debugValues_->setContextMenuPolicy(Qt::CustomContextMenu);
     output_->setReadOnly(true);
     output_->setPlaceholderText(QStringLiteral("Вивід програми"));
     errors_->setAlternatingRowColors(true);
@@ -167,14 +266,20 @@ public:
     auto *outputPanel = new QWidget(this);
     auto *outputLayout = new QVBoxLayout(outputPanel);
     outputLayout->setContentsMargins(0, 0, 0, 0);
-    outputLayout->addWidget(output_, 1);
     input_ = new QPlainTextEdit(outputPanel);
     input_->setObjectName(QStringLiteral("programInput"));
     input_->setPlaceholderText(QStringLiteral("Введення"));
     input_->setFont(defaultEditorFont());
-    input_->setFixedHeight(72);
+    input_->setMinimumHeight(48);
     input_->installEventFilter(this);
-    outputLayout->addWidget(input_);
+    auto *ioSplit = new QSplitter(Qt::Vertical, outputPanel);
+    ioSplit->setObjectName(QStringLiteral("programIo"));
+    ioSplit->addWidget(output_);
+    ioSplit->addWidget(input_);
+    ioSplit->setStretchFactor(0, 3);
+    ioSplit->setStretchFactor(1, 1);
+    ioSplit->setSizes({220, 72});
+    outputLayout->addWidget(ioSplit);
 
     bottomTabs_ = new QTabWidget(this);
     bottomTabs_->setObjectName(QStringLiteral("bottomTabs"));
@@ -191,8 +296,23 @@ public:
     vertical->setStretchFactor(1, 1);
     fileSidebar_ = new FileSidebar(this);
     projectFiles_ = fileSidebar_->list();
+    auto *outlinePanel = new QWidget(this);
+    auto *outlineLayout = new QVBoxLayout(outlinePanel);
+    outlineLayout->setContentsMargins(8, 4, 8, 4);
+    outlineLayout->setSpacing(4);
+    auto *outlineTitle = new QLabel(QStringLiteral("Зміст"), outlinePanel);
+    outline_ = new QListWidget(outlinePanel);
+    outline_->setObjectName(QStringLiteral("outline"));
+    outline_->setAlternatingRowColors(true);
+    outlineLayout->addWidget(outlineTitle);
+    outlineLayout->addWidget(outline_, 1);
+    auto *sideSplit = new QSplitter(Qt::Vertical, this);
+    sideSplit->addWidget(fileSidebar_);
+    sideSplit->addWidget(outlinePanel);
+    sideSplit->setStretchFactor(0, 2);
+    sideSplit->setStretchFactor(1, 1);
     auto *splitter = new QSplitter(Qt::Horizontal, this);
-    splitter->addWidget(fileSidebar_);
+    splitter->addWidget(sideSplit);
     splitter->addWidget(vertical);
     splitter->setStretchFactor(0, 0);
     splitter->setStretchFactor(1, 1);
@@ -236,6 +356,9 @@ public:
     setExecutionUi(false, false);
 
     auto *fileMenu = menuBar()->addMenu(QStringLiteral("Файл"));
+    auto *newAction = fileMenu->addAction(QStringLiteral("Новий"));
+    newAction->setShortcut(QKeySequence::New);
+    assignIcon(newAction, "file-plus");
     fileMenu->addAction(openAction);
     fileMenu->addAction(openFolderAction);
     auto *examplesMenu = fileMenu->addMenu(QStringLiteral("Приклади"));
@@ -268,6 +391,12 @@ public:
     auto *declarationAction = editMenu->addAction(QStringLiteral("Перейти до оголошення"));
     declarationAction->setShortcut(QKeySequence(Qt::Key_F12));
     assignIcon(declarationAction, "book-open");
+    auto *goToLineAction = editMenu->addAction(QStringLiteral("Перейти до рядка"));
+    goToLineAction->setShortcut(QKeySequence(Qt::CTRL | Qt::Key_G));
+    auto *nextDiagnosticAction = editMenu->addAction(QStringLiteral("Наступна помилка"));
+    nextDiagnosticAction->setShortcut(QKeySequence(Qt::Key_F8));
+    auto *previousDiagnosticAction = editMenu->addAction(QStringLiteral("Попередня помилка"));
+    previousDiagnosticAction->setShortcut(QKeySequence(Qt::SHIFT | Qt::Key_F8));
     auto *runMenu = menuBar()->addMenu(QStringLiteral("Виконання"));
     runMenu->addAction(runAction_);
     runMenu->addAction(assembleAction_);
@@ -306,6 +435,14 @@ public:
     toolbar->addAction(debugContinueAction_);
     toolbar->addAction(debugStepAction_);
     toolbar->addAction(debugIntoAction_);
+    const auto labelBesideIcon = [toolbar](QAction *action) {
+      if (auto *button = qobject_cast<QToolButton *>(toolbar->widgetForAction(action))) {
+        button->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+      }
+    };
+    labelBesideIcon(runAction_);
+    labelBesideIcon(stopAction_);
+    labelBesideIcon(debugRunAction_);
 
     searchBar_ = addToolBar(QStringLiteral("Пошук"));
     searchBar_->setToolButtonStyle(Qt::ToolButtonIconOnly);
@@ -326,6 +463,12 @@ public:
     assignIcon(replaceOneAction_, "replace");
     replaceAllAction_ = searchBar_->addAction(QStringLiteral("Замінити всі"));
     assignIcon(replaceAllAction_, "repeat-2");
+    auto *matchCase = new QCheckBox(QStringLiteral("Регістр"), searchBar_);
+    matchCase->setChecked(false);
+    searchBar_->addWidget(matchCase);
+    auto *wholeWord = new QCheckBox(QStringLiteral("Слово"), searchBar_);
+    wholeWord->setChecked(false);
+    searchBar_->addWidget(wholeWord);
     auto *closeSearch = searchBar_->addAction(QStringLiteral("Закрити пошук"));
     assignIcon(closeSearch, "x");
     searchBar_->hide();
@@ -338,6 +481,7 @@ public:
     timer_ = new QTimer(this);
     timer_->setInterval(50);
 
+    connect(newAction, &QAction::triggered, this, [this] { newFile(); });
     connect(openAction, &QAction::triggered, this, [this] { openFile(); });
     connect(openFolderAction, &QAction::triggered, this, [this] { openFolder(); });
     connect(projectFiles_, &QListWidget::itemClicked, this,
@@ -377,6 +521,19 @@ public:
       page_->editor->setFocus();
     });
     connect(declarationAction, &QAction::triggered, this, [this] { goToDeclaration(); });
+    connect(goToLineAction, &QAction::triggered, this, [this] { goToLine(); });
+    connect(nextDiagnosticAction, &QAction::triggered, this, [this] { stepDiagnostic(false); });
+    connect(previousDiagnosticAction, &QAction::triggered, this, [this] { stepDiagnostic(true); });
+    connect(matchCase, &QCheckBox::toggled, this, [this](bool checked) {
+      searchMatchCase_ = checked;
+      search(false);
+    });
+    connect(wholeWord, &QCheckBox::toggled, this, [this](bool checked) {
+      searchWholeWord_ = checked;
+      search(false);
+    });
+    connect(outline_, &QListWidget::itemClicked, this,
+            [this](QListWidgetItem *item) { jumpTo(item); });
     connect(runAction_, &QAction::triggered, this, [this] { runProgram(); });
     connect(assembleAction_, &QAction::triggered, this, [this] { assembleProgram(); });
     connect(debugRunAction_, &QAction::triggered, this, [this] { runDebugProgram(); });
@@ -395,14 +552,22 @@ public:
     connect(errors_, &QListWidget::itemClicked, this,
             [this](QListWidgetItem *item) { jumpTo(item); });
     connect(timer_, &QTimer::timeout, this, [this] { pollRun(); });
+    connect(debugValues_, &QTreeWidget::itemClicked, this,
+            [this](QTreeWidgetItem *item, int) { jumpToDebugItem(item); });
+    connect(debugValues_, &QTreeWidget::customContextMenuRequested, this,
+            [this](const QPoint &pos) {
+              QTreeWidgetItem *item = debugValues_->itemAt(pos);
+              if (item == nullptr) {
+                return;
+              }
+              QMenu menu(debugValues_);
+              menu.addAction(QStringLiteral("Копіювати значення"), this,
+                             [this, item] { copyDebugValue(item); });
+              menu.exec(debugValues_->viewport()->mapToGlobal(pos));
+            });
 
     addPage();
-    for (const LibraryExample &example : kLibraryExamples) {
-      if (QString::fromUtf8(example.file) == QStringLiteral("чек.слв")) {
-        showLibraryExample(example);
-        break;
-      }
-    }
+    restoreSession();
     updateTitle();
     updateCursor();
   }
@@ -416,12 +581,30 @@ protected:
   bool eventFilter(QObject *watched, QEvent *event) override {
     if (watched == input_ && event->type() == QEvent::KeyPress && running_) {
       const auto *key = static_cast<const QKeyEvent *>(event);
+      const bool typing =
+        (key->modifiers() & (Qt::ControlModifier | Qt::AltModifier | Qt::MetaModifier)) ==
+        Qt::NoModifier;
+      if (typing && key->key() == Qt::Key_Up) {
+        recallInput(true);
+        return true;
+      }
+      if (typing && key->key() == Qt::Key_Down) {
+        recallInput(false);
+        return true;
+      }
       const bool plainEnter =
         (key->key() == Qt::Key_Return || key->key() == Qt::Key_Enter) &&
         (key->modifiers() & (Qt::ShiftModifier | Qt::ControlModifier | Qt::AltModifier)) ==
           Qt::NoModifier;
-      if (plainEnter) {
+      if (plainEnter && acceptsProgramInput(debugPausedNow(), inputWaitingNow())) {
         submitLiveInput();
+        return true;
+      }
+    }
+    if (watched == debugValues_ && event->type() == QEvent::KeyPress) {
+      const auto *key = static_cast<const QKeyEvent *>(event);
+      if (key->key() == Qt::Key_C && key->modifiers() == Qt::ControlModifier) {
+        copyDebugValue(debugValues_->currentItem());
         return true;
       }
     }
@@ -447,6 +630,7 @@ protected:
         }
       }
     }
+    saveSession();
     wakeExecution();
     joinWorker();
     QMainWindow::closeEvent(event);
@@ -522,7 +706,8 @@ private:
     cursor.movePosition(QTextCursor::Start);
     int count = 0;
     while (true) {
-      cursor = page_->editor->document()->find(find, cursor, CodeEditor::textSearchFlags(false));
+      cursor = page_->editor->document()->find(
+        find, cursor, CodeEditor::textSearchFlags(false, searchMatchCase_, searchWholeWord_));
       if (cursor.isNull()) {
         break;
       }
@@ -535,11 +720,65 @@ private:
   }
 
   void search(bool backward) {
-    if (!page_->editor->findText(searchInput_->text(), backward)) {
+    const QString find = searchInput_->text();
+    if (find.isEmpty() || page_ == nullptr || page_->editor == nullptr) {
       statusLabel_->setText(QStringLiteral("Збігів не знайдено"));
-    } else {
-      statusLabel_->setText(QStringLiteral("Знайдено"));
+      return;
     }
+    const bool found = page_->editor->findText(find, backward, searchMatchCase_, searchWholeWord_);
+    const QTextDocument::FindFlags flags =
+      CodeEditor::textSearchFlags(false, searchMatchCase_, searchWholeWord_);
+    int total = 0;
+    int current = 0;
+    const int here = page_->editor->textCursor().selectionStart();
+    QTextCursor cursor(page_->editor->document());
+    cursor.movePosition(QTextCursor::Start);
+    while (true) {
+      cursor = page_->editor->document()->find(find, cursor, flags);
+      if (cursor.isNull()) {
+        break;
+      }
+      ++total;
+      if (cursor.selectionStart() <= here && here < cursor.selectionEnd()) {
+        current = total;
+      }
+    }
+    statusLabel_->setText(found && total > 0 ? QStringLiteral("%1 з %2").arg(current).arg(total)
+                                             : QStringLiteral("Збігів не знайдено"));
+  }
+
+  void goToLine() {
+    if (page_ == nullptr || page_->editor == nullptr) {
+      return;
+    }
+    bool accepted = false;
+    const int line = QInputDialog::getInt(
+      this, QStringLiteral("Перейти до рядка"), QStringLiteral("Рядок"),
+      page_->editor->textCursor().blockNumber() + 1, 1, page_->editor->blockCount(), 1, &accepted);
+    if (!accepted) {
+      return;
+    }
+    QTextCursor cursor(page_->editor->document());
+    cursor.setPosition(page_->editor->sourcePosition(line, 1));
+    page_->editor->setTextCursor(cursor);
+    page_->editor->centerCursor();
+    page_->editor->setFocus();
+  }
+
+  void stepDiagnostic(bool backward) {
+    if (errors_->count() == 0) {
+      statusLabel_->setText(QStringLiteral("Помилок немає"));
+      return;
+    }
+    int index = errors_->currentRow();
+    if (backward) {
+      index = index <= 0 ? errors_->count() - 1 : index - 1;
+    } else {
+      index = index < 0 || index + 1 >= errors_->count() ? 0 : index + 1;
+    }
+    errors_->setCurrentRow(index);
+    bottomTabs_->setCurrentWidget(errors_);
+    jumpTo(errors_->item(index));
   }
 
   void goToDeclaration() {
@@ -698,6 +937,8 @@ private:
       name = QFileInfo(tab->path).fileName();
     } else if (!tab->exampleTitle.isEmpty()) {
       name = tab->exampleTitle;
+    } else if (showingWelcome(tab)) {
+      name = QStringLiteral("Початок");
     } else {
       name = QStringLiteral("Новий");
     }
@@ -819,6 +1060,7 @@ private:
     updateCursor();
     setExecutionUi(running_, debugging_);
     showDiagnostics(page_->diagnostics);
+    showOutline(page_->symbols);
     if (!page_->path.isEmpty()) {
       refreshProjectFiles(QFileInfo(page_->path).absolutePath());
     } else if (!page_->bytecode && !page_->exampleFile.isEmpty()) {
@@ -830,14 +1072,28 @@ private:
     auto *tab = new EditorPage(editors_);
     tab->originKey = QString::number(reinterpret_cast<qulonglong>(tab));
     tab->editor = new CodeEditor(tab);
+    tab->stack = new QStackedWidget(tab);
+    tab->stack->addWidget(tab->editor);
     auto *layout = new QVBoxLayout(tab);
     layout->setContentsMargins(0, 0, 0, 0);
-    layout->addWidget(tab->editor);
+    layout->addWidget(tab->stack);
     QSettings settings(QStringLiteral("Nightingale"), QStringLiteral("Nightingale"));
     const QFont font = loadEditorFont(settings);
     const IndentSettings indent = loadIndentSettings(settings);
     tab->editor->setFont(font);
     tab->editor->setIndent(indent.tabs, indent.spaces);
+    tab->editor->setFontZoomHandler([this](const QFont &zoomed) {
+      for (int index = 0; editors_ != nullptr && index < editors_->count(); ++index) {
+        EditorPage *open = pageAt(index);
+        if (open != nullptr && open->editor != nullptr) {
+          open->editor->setFont(zoomed);
+        }
+      }
+      QSettings stored(QStringLiteral("Nightingale"), QStringLiteral("Nightingale"));
+      if (!saveEditorFont(stored, zoomed)) {
+        statusLabel_->setText(QStringLiteral("Не вдалося зберегти шрифт."));
+      }
+    });
     tab->highlighter =
       new LineHighlighter(tab->editor->document(), tab->editor->palette().color(QPalette::Base));
     tab->highlighter->setParent(tab);
@@ -849,8 +1105,10 @@ private:
         if (running_ && runPage_ == tab) {
           return;
         }
+        tab->symbols = result.symbols;
         if (page_ == tab) {
           showDiagnostics(result.diagnostics);
+          showOutline(tab->symbols);
           if (!tab->bytecode) {
             ngl::core::Engine engine;
             tab->editor->setCompletionData(engine.keywords(), result.symbols,
@@ -906,9 +1164,136 @@ private:
     editors_->removeTab(index);
     tab->deleteLater();
     if (editors_->count() == 0) {
-      addPage();
+      showWelcome(addPage());
     }
     activatePage(editors_->currentIndex());
+  }
+
+  [[nodiscard]] bool showingWelcome(const EditorPage *tab) const {
+    return tab != nullptr && tab->stack != nullptr && tab->editor != nullptr &&
+           tab->stack->currentWidget() != nullptr && tab->stack->currentWidget() != tab->editor;
+  }
+
+  void showEditor(EditorPage *tab) {
+    if (tab == nullptr || tab->stack == nullptr || tab->editor == nullptr) {
+      return;
+    }
+    tab->stack->setCurrentWidget(tab->editor);
+    retitle(tab);
+  }
+
+  QWidget *buildWelcome() {
+    auto *panel = new QWidget;
+    auto *layout = new QVBoxLayout(panel);
+    layout->setContentsMargins(48, 36, 48, 36);
+    layout->setSpacing(12);
+    auto *title = new QLabel(QStringLiteral("Соловей"), panel);
+    QFont heading = title->font();
+    heading.setPointSize(heading.pointSize() + 10);
+    heading.setBold(true);
+    title->setFont(heading);
+    auto *hint =
+      new QLabel(QStringLiteral("Новий файл, нещодавній текст або один із прикладів."), panel);
+    hint->setWordWrap(true);
+    layout->addWidget(title);
+    layout->addWidget(hint);
+    auto *create = new QPushButton(QStringLiteral("Новий файл"), panel);
+    layout->addWidget(create, 0, Qt::AlignLeft);
+    connect(create, &QPushButton::clicked, this, [this] { newFile(); });
+    QSettings settings(QStringLiteral("Nightingale"), QStringLiteral("Nightingale"));
+    int recentShown = 0;
+    for (const QString &path : loadRecentFiles(settings)) {
+      if (recentShown == 5 || !QFileInfo::exists(path)) {
+        continue;
+      }
+      auto *button = new QPushButton(QFileInfo(path).fileName(), panel);
+      button->setToolTip(path);
+      layout->addWidget(button, 0, Qt::AlignLeft);
+      connect(button, &QPushButton::clicked, this, [this, path] { openPath(path); });
+      ++recentShown;
+    }
+    int examplesShown = 0;
+    for (const LibraryExample &example : kLibraryExamples) {
+      if (examplesShown == 4) {
+        break;
+      }
+      auto *button = new QPushButton(QString::fromUtf8(example.title), panel);
+      layout->addWidget(button, 0, Qt::AlignLeft);
+      connect(button, &QPushButton::clicked, this,
+              [this, example] { showLibraryExample(example); });
+      ++examplesShown;
+    }
+    layout->addStretch(1);
+    return panel;
+  }
+
+  void showWelcome(EditorPage *tab) {
+    if (tab == nullptr || tab->stack == nullptr) {
+      return;
+    }
+    if (tab->welcome == nullptr) {
+      tab->welcome = buildWelcome();
+      tab->stack->addWidget(tab->welcome);
+    }
+    tab->stack->setCurrentWidget(tab->welcome);
+    retitle(tab);
+  }
+
+  void newFile() {
+    EditorPage *tab = page_;
+    if (tab == nullptr || !pageIsBlank(tab) || !showingWelcome(tab)) {
+      tab = addPage();
+    }
+    showEditor(tab);
+    editors_->setCurrentWidget(tab);
+    if (tab->editor != nullptr) {
+      tab->editor->setFocus();
+    }
+  }
+
+  void saveSession() {
+    if (editors_ == nullptr) {
+      return;
+    }
+    QStringList paths;
+    int current = 0;
+    const int active = editors_->currentIndex();
+    for (int index = 0; index < editors_->count(); ++index) {
+      EditorPage *tab = pageAt(index);
+      if (tab == nullptr || tab->path.isEmpty()) {
+        continue;
+      }
+      if (index == active) {
+        current = static_cast<int>(paths.size());
+      }
+      paths.append(QFileInfo(tab->path).absoluteFilePath());
+    }
+    QSettings settings(QStringLiteral("Nightingale"), QStringLiteral("Nightingale"));
+    saveEditorSession(settings, collectEditorSession(paths, current));
+  }
+
+  void restoreSession() {
+    QSettings settings(QStringLiteral("Nightingale"), QStringLiteral("Nightingale"));
+    const EditorSession session = loadEditorSession(settings);
+    int opened = 0;
+    int target = -1;
+    for (int index = 0; index < session.paths.size(); ++index) {
+      const QString &path = session.paths.at(index);
+      if (!QFileInfo::exists(path) || !openPath(path, true)) {
+        continue;
+      }
+      if (index == session.current) {
+        target = editors_->currentIndex();
+      }
+      ++opened;
+    }
+    if (opened == 0) {
+      showWelcome(page_);
+      return;
+    }
+    if (target >= 0) {
+      editors_->setCurrentIndex(target);
+    }
   }
 
   bool presentBytecode(EditorPage *tab, const std::string &bytes) {
@@ -929,6 +1314,7 @@ private:
       }
       text = lines.join(QLatin1Char('\n'));
     }
+    showEditor(tab);
     loading_ = true;
     tab->bytecode = true;
     tab->bytes = bytes;
@@ -944,6 +1330,7 @@ private:
   }
 
   void presentSource(EditorPage *tab, const QString &text) {
+    showEditor(tab);
     loading_ = true;
     tab->bytecode = false;
     tab->bytes.clear();
@@ -1205,15 +1592,17 @@ private:
     openLinkedFile(next);
   }
 
-  bool openPath(const QString &path) {
+  bool openPath(const QString &path, bool quiet = false) {
     if (EditorPage *found = findPageByPath(path)) {
       editors_->setCurrentWidget(found);
       return true;
     }
     QFile file(path);
     if (!file.open(QIODevice::ReadOnly)) {
-      QMessageBox::warning(this, QStringLiteral("Соловей"),
-                           QStringLiteral("Не вдалося відкрити файл."));
+      if (!quiet) {
+        QMessageBox::warning(this, QStringLiteral("Соловей"),
+                             QStringLiteral("Не вдалося відкрити файл."));
+      }
       return false;
     }
     const QByteArray raw = file.readAll();
@@ -1333,6 +1722,39 @@ private:
     input_->clear();
     input_->setPlaceholderText(QStringLiteral("Введення"));
     inputPrompted_ = false;
+    inputHistory_.clear();
+    echoes_.clear();
+    debugValues_->clear();
+    debugValues_->setProperty("snapshot", QString());
+  }
+
+  [[nodiscard]] bool debugPausedNow() const {
+    if (!shared_) {
+      return false;
+    }
+    std::lock_guard<std::mutex> lock(shared_->mutex);
+    return shared_->debugPaused;
+  }
+
+  [[nodiscard]] bool inputWaitingNow() const {
+    if (!shared_ || !shared_->liveInput) {
+      return false;
+    }
+    std::lock_guard<std::mutex> lock(shared_->liveInput->mutex);
+    return shared_->liveInput->waiting && !shared_->liveInput->closed;
+  }
+
+  void recallInput(bool older) {
+    const std::string current = input_->toPlainText().toStdString();
+    const std::optional<std::string> next =
+      older ? inputHistory_.older(current) : inputHistory_.newer();
+    if (!next) {
+      return;
+    }
+    input_->setPlainText(QString::fromStdString(*next));
+    QTextCursor cursor = input_->textCursor();
+    cursor.movePosition(QTextCursor::End);
+    input_->setTextCursor(cursor);
   }
 
   void submitLiveInput() {
@@ -1340,9 +1762,70 @@ private:
     if (!shared || !shared->liveInput || !running_) {
       return;
     }
+    if (!acceptsProgramInput(debugPausedNow(), inputWaitingNow())) {
+      return;
+    }
     const std::string text = input_->toPlainText().toStdString();
     input_->clear();
+    inputHistory_.push(text);
+    std::size_t at = 0;
+    {
+      std::lock_guard<std::mutex> lock(shared->mutex);
+      at = shared->output.size();
+    }
+    echoes_.push_back(InputEcho{at, echoSubmittedInput(text)});
     appendLiveLines(*shared->liveInput, text);
+    publishRunOutput();
+  }
+
+  void publishRunOutput() {
+    if (!shared_) {
+      return;
+    }
+    std::string output;
+    {
+      std::lock_guard<std::mutex> lock(shared_->mutex);
+      output = shared_->output;
+    }
+    const std::string merged = mergeProgramOutput(output, echoes_);
+    if (merged == shownOutput_) {
+      return;
+    }
+    output_->setPlainText(QString::fromStdString(merged));
+    shownOutput_ = std::move(merged);
+    QTextCursor cursor = output_->textCursor();
+    cursor.movePosition(QTextCursor::End);
+    output_->setTextCursor(cursor);
+  }
+
+  void jumpToDebugItem(QTreeWidgetItem *item) {
+    if (item == nullptr || page_ == nullptr || page_->editor == nullptr) {
+      return;
+    }
+    const int line = item->data(0, Qt::UserRole + 1).toInt();
+    if (line < 1) {
+      return;
+    }
+    const QString path = item->data(0, Qt::UserRole + 2).toString();
+    if (!path.isEmpty() && !sameFile(page_, path.toStdString()) && !openLinkedFile(path)) {
+      return;
+    }
+    if (page_ == nullptr || page_->editor == nullptr) {
+      return;
+    }
+    QTextCursor cursor(page_->editor->document());
+    cursor.setPosition(page_->editor->sourcePosition(line, 1));
+    page_->editor->setTextCursor(cursor);
+    page_->editor->centerCursor();
+    page_->editor->setFocus();
+  }
+
+  void copyDebugValue(QTreeWidgetItem *item) {
+    if (item == nullptr) {
+      return;
+    }
+    const QString value = item->data(0, Qt::UserRole).toString();
+    QGuiApplication::clipboard()->setText(value.isEmpty() ? item->text(0) : value);
   }
 
   void assembleProgram() {
@@ -1451,6 +1934,10 @@ private:
     if (running_) {
       return;
     }
+    if (page_ == nullptr || page_->editor == nullptr || showingWelcome(page_)) {
+      statusLabel_->setText(QStringLiteral("Спочатку відкрийте файл або створіть новий."));
+      return;
+    }
     if (page_->bytecode) {
       statusLabel_->setText(QStringLiteral("Зібраний файл запускається без налагодження"));
       return;
@@ -1463,9 +1950,15 @@ private:
     shared_ = std::make_shared<SharedRun>();
     shared_->debugPaused = false;
     shownOutput_.clear();
+    drawingGeneration_ = 0;
+    if (drawingWindow_ != nullptr) {
+      drawingWindow_->setPicture({}, ngl::core::Drawing::defaultWidth,
+                                 ngl::core::Drawing::defaultHeight);
+    }
     output_->clear();
     errors_->clear();
     debugValues_->clear();
+    debugValues_->setProperty("snapshot", QString());
     page_->editor->setDebugLine(0);
     setExecutionUi(true, true);
     statusLabel_->setText(QStringLiteral("Налагодження…"));
@@ -1505,7 +1998,7 @@ private:
           shared->debugPaused = false;
           return command;
         },
-        &stop_, shared->inputStream.get(), entry);
+        &stop_, shared->inputStream.get(), entry, &shared->drawing);
       std::lock_guard<std::mutex> lock(shared->mutex);
       shared->diagnostics = result.diagnostics;
       shared->status = result.status;
@@ -1517,6 +2010,10 @@ private:
     if (running_) {
       return;
     }
+    if (page_ == nullptr || page_->editor == nullptr || showingWelcome(page_)) {
+      statusLabel_->setText(QStringLiteral("Спочатку відкрийте файл або створіть новий."));
+      return;
+    }
     runPage_ = page_;
     page_->checker->invalidate();
     runningRevision_ = page_->checker->revision();
@@ -1524,6 +2021,11 @@ private:
     stop_.store(false);
     shared_ = std::make_shared<SharedRun>();
     shownOutput_.clear();
+    drawingGeneration_ = 0;
+    if (drawingWindow_ != nullptr) {
+      drawingWindow_->setPicture({}, ngl::core::Drawing::defaultWidth,
+                                 ngl::core::Drawing::defaultHeight);
+    }
     output_->clear();
     errors_->clear();
     page_->editor->setDebugLine(0);
@@ -1540,9 +2042,10 @@ private:
       SharedBuf buffer(shared);
       std::ostream stream(&buffer);
       ngl::core::Engine engine;
-      const auto result = bytecode
-                            ? engine.runBytecode(bytes, stream, &stop_, shared->inputStream.get())
-                            : engine.run(source, stream, &stop_, shared->inputStream.get(), entry);
+      const auto result =
+        bytecode
+          ? engine.runBytecode(bytes, stream, &stop_, shared->inputStream.get(), &shared->drawing)
+          : engine.run(source, stream, &stop_, shared->inputStream.get(), entry, &shared->drawing);
       std::lock_guard<std::mutex> lock(shared->mutex);
       shared->diagnostics = result.diagnostics;
       shared->status = result.status;
@@ -1555,7 +2058,6 @@ private:
     if (!shared) {
       return;
     }
-    std::string output;
     std::vector<ngl::core::Diagnostic> diagnostics;
     ngl::core::RunStatus status = ngl::core::RunStatus::Ok;
     bool done = false;
@@ -1563,19 +2065,25 @@ private:
     ngl::core::DebugSnapshot debugSnapshot;
     {
       std::lock_guard<std::mutex> lock(shared->mutex);
-      output = shared->output;
       diagnostics = shared->diagnostics;
       status = shared->status;
       done = shared->done;
       debugPaused = shared->debugPaused;
       debugSnapshot = shared->debugSnapshot;
     }
-    if (output != shownOutput_) {
-      output_->setPlainText(QString::fromStdString(output));
-      shownOutput_ = std::move(output);
-      auto cursor = output_->textCursor();
-      cursor.movePosition(QTextCursor::End);
-      output_->setTextCursor(cursor);
+    publishRunOutput();
+    const std::uint64_t generation = shared->drawing.generation();
+    if (generation != drawingGeneration_) {
+      drawingGeneration_ = generation;
+      const auto segments = shared->drawing.segments();
+      if (drawingWindow_ == nullptr) {
+        drawingWindow_ = new DrawingWindow(this);
+      }
+      drawingWindow_->setPicture(segments, shared->drawing.width(), shared->drawing.height());
+      if (!segments.empty()) {
+        drawingWindow_->show();
+        drawingWindow_->raise();
+      }
     }
     if (debugPaused && runPage_ != nullptr && runPage_->editor != nullptr) {
       showDebugSnapshot(debugSnapshot);
@@ -1661,21 +2169,7 @@ private:
   }
 
   void showDebugSnapshot(const ngl::core::DebugSnapshot &snapshot) {
-    debugValues_->clear();
-    for (const auto &variable : snapshot.globals) {
-      debugValues_->addItem(QStringLiteral("%1: %2 (%3)")
-                              .arg(QString::fromStdString(variable.name),
-                                   QString::fromStdString(variable.value),
-                                   QString::fromStdString(variable.type)));
-    }
-    for (const auto &frame : snapshot.stack) {
-      for (const auto &variable : frame.locals) {
-        debugValues_->addItem(
-          QStringLiteral("%1.%2: %3 (%4)")
-            .arg(QString::fromStdString(frame.name), QString::fromStdString(variable.name),
-                 QString::fromStdString(variable.value), QString::fromStdString(variable.type)));
-      }
-    }
+    fillDebugTree(debugValues_, snapshot);
   }
 
   void showDiagnostics(const std::vector<ngl::core::Diagnostic> &diagnostics) {
@@ -1696,8 +2190,53 @@ private:
         here.push_back(diagnostic);
       }
       errors_->addItem(item);
+      for (const ngl::core::CallFrame &call : diagnostic.calls) {
+        QString where = QStringLiteral("виклик з «%1», рядок %2, стовпець %3")
+                          .arg(QString::fromStdString(call.name))
+                          .arg(call.line)
+                          .arg(call.column);
+        if (!call.path.empty()) {
+          where = QString::fromStdString(call.path) + QStringLiteral(", ") + where;
+        }
+        auto *callItem = new QListWidgetItem(where);
+        callItem->setData(Qt::UserRole, call.line);
+        callItem->setData(Qt::UserRole + 1, call.column);
+        callItem->setData(Qt::UserRole + 2, QString::fromStdString(call.path));
+        errors_->addItem(callItem);
+      }
     }
     page_->editor->setDiagnostics(here);
+    const int tab = bottomTabs_->indexOf(errors_);
+    if (tab >= 0) {
+      bottomTabs_->setTabText(tab, errors_->count() == 0
+                                     ? QStringLiteral("Помилки")
+                                     : QStringLiteral("Помилки (%1)").arg(errors_->count()));
+    }
+  }
+
+  void showOutline(const std::vector<ngl::core::Symbol> &symbols) {
+    if (outline_ == nullptr) {
+      return;
+    }
+    outline_->clear();
+    for (const ngl::core::Symbol &symbol : symbols) {
+      if (symbol.kind == ngl::core::SymbolKind::Parameter || symbol.name.empty()) {
+        continue;
+      }
+      const QString kind = symbol.kind == ngl::core::SymbolKind::Action ? QStringLiteral("дія")
+                           : symbol.kind == ngl::core::SymbolKind::Record
+                             ? QStringLiteral("запис")
+                             : QStringLiteral("значення");
+      QString text = kind + QStringLiteral("  ") + QString::fromStdString(symbol.name);
+      if (!symbol.path.empty() && (page_ == nullptr || !sameSourceFile(symbol.path))) {
+        text += QStringLiteral(" · ") + QFileInfo(QString::fromStdString(symbol.path)).fileName();
+      }
+      auto *item = new QListWidgetItem(text);
+      item->setData(Qt::UserRole, symbol.declaration.startLine);
+      item->setData(Qt::UserRole + 1, symbol.declaration.startColumn);
+      item->setData(Qt::UserRole + 2, QString::fromStdString(symbol.path));
+      outline_->addItem(item);
+    }
   }
 
   void jumpTo(QListWidgetItem *item) {
@@ -1760,10 +2299,13 @@ private:
   EditorPage *runPage_ = nullptr;
   LanguageHelp *help_ = nullptr;
   QPlainTextEdit *output_ = nullptr;
+  DrawingWindow *drawingWindow_ = nullptr;
+  std::uint64_t drawingGeneration_ = 0;
   QPlainTextEdit *input_ = nullptr;
   QTabWidget *bottomTabs_ = nullptr;
   QListWidget *errors_ = nullptr;
-  QListWidget *debugValues_ = nullptr;
+  QListWidget *outline_ = nullptr;
+  QTreeWidget *debugValues_ = nullptr;
   FileSidebar *fileSidebar_ = nullptr;
   QListWidget *projectFiles_ = nullptr;
   QLabel *cursorLabel_ = nullptr;
@@ -1790,6 +2332,10 @@ private:
   bool running_ = false;
   bool debugging_ = false;
   bool inputPrompted_ = false;
+  bool searchMatchCase_ = false;
+  bool searchWholeWord_ = false;
+  InputHistory inputHistory_;
+  std::vector<InputEcho> echoes_;
   std::string shownOutput_;
   std::atomic<bool> stop_{false};
   std::shared_ptr<SharedRun> shared_;

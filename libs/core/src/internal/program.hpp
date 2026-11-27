@@ -85,7 +85,25 @@ enum class NativeId : std::uint32_t {
   Ceil,
   Pi,
   Random,
-  Seed
+  Seed,
+  Slice,
+  ReplaceText,
+  Split,
+  Upper,
+  Lower,
+  Starts,
+  Ends,
+  PenDown,
+  PenUp,
+  PenColor,
+  Forward,
+  Back,
+  TurnRight,
+  TurnLeft,
+  PenHome,
+  PenClear,
+  PenWidth,
+  PenCanvas
 };
 
 struct Instruction {
@@ -138,6 +156,10 @@ struct RecordShape {
   std::string name;
   std::string key;
   std::vector<MethodRef> methods;
+  std::vector<std::string> fields;
+  std::vector<Constant> defaults;
+  std::vector<unsigned char> defaultKnown;
+  int line = 1;
 };
 
 struct CompiledFunction {
@@ -148,6 +170,7 @@ struct CompiledFunction {
   Chunk chunk;
   std::uint32_t localCount = 0;
   std::string origin;
+  int line = 1;
 };
 
 struct CompiledProgram {

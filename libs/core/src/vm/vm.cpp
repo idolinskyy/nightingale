@@ -183,16 +183,20 @@ struct Frame {
   std::vector<bool> localInitialized;
   std::string name = "основний";
   int callLine = 1;
+  int callColumn = 1;
+  std::uint32_t callFile = 0;
 };
 
 class Machine {
 public:
   Machine(const CompiledProgram &program, std::vector<Value> &globals, std::ostream &output,
           std::istream *input, const std::atomic<bool> *stop,
-          const DebugOptions *debugOptions = nullptr, DebugCallback debugCallback = {})
+          const DebugOptions *debugOptions = nullptr, DebugCallback debugCallback = {},
+          Drawing *drawing = nullptr)
       : program_(program), globals_(globals), output_(output),
         input_(input != nullptr ? input : &std::cin), stop_(stop), debugOptions_(debugOptions),
-        debugCallback_(std::move(debugCallback)), globalInitialized_(globals.size(), false) {
+        debugCallback_(std::move(debugCallback)), globalInitialized_(globals.size(), false),
+        drawing_(drawing) {
     firstPausePending_ = debugOptions_ != nullptr && debugOptions_->stopOnStart;
   }
 
@@ -240,6 +244,15 @@ private:
   const DebugOptions *debugOptions_ = nullptr;
   DebugCallback debugCallback_;
   std::vector<bool> globalInitialized_;
+  Drawing *drawing_ = nullptr;
+  double canvasWidth_ = Drawing::defaultWidth;
+  double canvasHeight_ = Drawing::defaultHeight;
+  double penX_ = Drawing::defaultWidth / 2.0;
+  double penY_ = Drawing::defaultHeight / 2.0;
+  double heading_ = 0;
+  bool penDown_ = true;
+  std::uint32_t penColor_ = 0;
+  double penWidth_ = 2;
   enum class StepMode { Continue, Sentence, Into };
   StepMode stepMode_ = StepMode::Continue;
   int stepLine_ = 0;
@@ -262,7 +275,23 @@ private:
     if (instruction.file < program_.files.size()) {
       diagnostic.path = program_.files[instruction.file];
     }
+    for (std::size_t index = frames_.size(); index-- > 1;) {
+      CallFrame call;
+      call.name = frames_[index - 1].name;
+      call.line = frames_[index].callLine;
+      call.column = frames_[index].callColumn;
+      if (frames_[index].callFile < program_.files.size()) {
+        call.path = program_.files[frames_[index].callFile];
+      }
+      diagnostic.calls.push_back(std::move(call));
+    }
     result_.diagnostics.push_back(std::move(diagnostic));
+  }
+
+  void rememberCall(Frame &frame, const Instruction &instruction) {
+    frame.callLine = instruction.line;
+    frame.callColumn = instruction.column;
+    frame.callFile = instruction.file;
   }
 
   Value pop(const Instruction &instruction) {
@@ -922,7 +951,7 @@ private:
     Frame frame;
     frame.chunk = &function.chunk;
     frame.name = function.name;
-    frame.callLine = instruction.line;
+    rememberCall(frame, instruction);
     frame.locals.assign(function.localCount, Value{});
     frame.localInitialized.assign(function.localCount, false);
     for (std::uint32_t index = 0; index < instruction.b && index < frame.locals.size(); ++index) {
@@ -1238,7 +1267,280 @@ private:
       push(std::move(result));
       return;
     }
+    if (instruction.a == static_cast<std::uint32_t>(NativeId::Slice) ||
+        instruction.a == static_cast<std::uint32_t>(NativeId::ReplaceText) ||
+        instruction.a == static_cast<std::uint32_t>(NativeId::Split) ||
+        instruction.a == static_cast<std::uint32_t>(NativeId::Upper) ||
+        instruction.a == static_cast<std::uint32_t>(NativeId::Lower) ||
+        instruction.a == static_cast<std::uint32_t>(NativeId::Starts) ||
+        instruction.a == static_cast<std::uint32_t>(NativeId::Ends)) {
+      const auto id = static_cast<NativeId>(instruction.a);
+      const std::size_t expected = id == NativeId::Slice || id == NativeId::ReplaceText ? 3
+                                   : id == NativeId::Upper || id == NativeId::Lower     ? 1
+                                                                                        : 2;
+      if (args.size() != expected) {
+        fail(instruction, "Хибна кількість аргументів дії над текстом.");
+        return;
+      }
+      std::u32string text;
+      if (!decodeText(instruction, args[0], text)) {
+        return;
+      }
+      if (id == NativeId::Upper || id == NativeId::Lower) {
+        const bool upper = id == NativeId::Upper;
+        for (char32_t &letter : text) {
+          letter = upper ? upperUa(letter) : lowerUa(letter);
+        }
+        push(stringValue(toUtf8(text)));
+        return;
+      }
+      if (id == NativeId::Slice) {
+        long long start = 0;
+        long long end = 0;
+        if (!asWhole(instruction, args[1], start,
+                     "Індекс літери має бути цілим числом у межах тексту.") ||
+            !asWhole(instruction, args[2], end,
+                     "Індекс літери має бути цілим числом у межах тексту.")) {
+          return;
+        }
+        if (start < 1 || end < start || static_cast<std::size_t>(end) > text.size()) {
+          fail(instruction, "Індекс літери має бути цілим числом у межах тексту.");
+          return;
+        }
+        push(stringValue(toUtf8(text.substr(static_cast<std::size_t>(start - 1),
+                                            static_cast<std::size_t>(end - start + 1)))));
+        return;
+      }
+      std::u32string piece;
+      if (!decodeText(instruction, args[1], piece)) {
+        return;
+      }
+      if (id == NativeId::Starts || id == NativeId::Ends) {
+        const bool starts = id == NativeId::Starts;
+        const bool matched =
+          text.size() >= piece.size() &&
+          (starts ? text.compare(0, piece.size(), piece) == 0
+                  : text.compare(text.size() - piece.size(), piece.size(), piece) == 0);
+        push(boolValue(matched));
+        return;
+      }
+      if (piece.empty()) {
+        fail(instruction,
+             id == NativeId::Split ? "Порожній роздільник." : "Порожній шуканий текст.");
+        return;
+      }
+      if (id == NativeId::Split) {
+        std::vector<Value> parts;
+        std::size_t from = 0;
+        while (from <= text.size()) {
+          const std::size_t found = text.find(piece, from);
+          if (found == std::u32string::npos) {
+            parts.push_back(stringValue(toUtf8(text.substr(from))));
+            break;
+          }
+          parts.push_back(stringValue(toUtf8(text.substr(from, found - from))));
+          from = found + piece.size();
+          if (from == text.size()) {
+            parts.push_back(stringValue(""));
+            break;
+          }
+        }
+        push(listValue(std::move(parts)));
+        return;
+      }
+      std::u32string replacement;
+      if (!decodeText(instruction, args[2], replacement)) {
+        return;
+      }
+      std::u32string built;
+      std::size_t from = 0;
+      while (from <= text.size()) {
+        const std::size_t found = text.find(piece, from);
+        if (found == std::u32string::npos) {
+          built.append(text.substr(from));
+          break;
+        }
+        built.append(text.substr(from, found - from));
+        built.append(replacement);
+        from = found + piece.size();
+        if (from == text.size()) {
+          break;
+        }
+      }
+      push(stringValue(toUtf8(built)));
+      return;
+    }
+    if (instruction.a == static_cast<std::uint32_t>(NativeId::PenDown) ||
+        instruction.a == static_cast<std::uint32_t>(NativeId::PenUp) ||
+        instruction.a == static_cast<std::uint32_t>(NativeId::PenHome) ||
+        instruction.a == static_cast<std::uint32_t>(NativeId::PenClear) ||
+        instruction.a == static_cast<std::uint32_t>(NativeId::PenColor) ||
+        instruction.a == static_cast<std::uint32_t>(NativeId::PenWidth) ||
+        instruction.a == static_cast<std::uint32_t>(NativeId::PenCanvas) ||
+        instruction.a == static_cast<std::uint32_t>(NativeId::Forward) ||
+        instruction.a == static_cast<std::uint32_t>(NativeId::Back) ||
+        instruction.a == static_cast<std::uint32_t>(NativeId::TurnRight) ||
+        instruction.a == static_cast<std::uint32_t>(NativeId::TurnLeft)) {
+      const auto id = static_cast<NativeId>(instruction.a);
+      const bool needsValue = id == NativeId::PenColor || id == NativeId::PenWidth ||
+                              id == NativeId::Forward || id == NativeId::Back ||
+                              id == NativeId::TurnRight || id == NativeId::TurnLeft;
+      const std::uint32_t expected = id == NativeId::PenCanvas ? 2U : (needsValue ? 1U : 0U);
+      if (instruction.b != expected || args.size() != expected) {
+        fail(instruction, "Хибна кількість аргументів пера.");
+        return;
+      }
+      Value argument;
+      if (needsValue) {
+        argument = args[0];
+      }
+      if (id == NativeId::PenDown) {
+        penDown_ = true;
+      } else if (id == NativeId::PenUp) {
+        penDown_ = false;
+      } else if (id == NativeId::PenHome) {
+        homePen();
+      } else if (id == NativeId::PenClear) {
+        if (drawing_ != nullptr) {
+          drawing_->clear();
+        }
+        homePen();
+      } else if (id == NativeId::PenColor) {
+        if (argument.kind != ValueKind::String) {
+          fail(instruction, "Очікувався колір пера.");
+          return;
+        }
+        const std::optional<std::uint32_t> color = penColor(argument.text);
+        if (!color) {
+          fail(instruction, "Невідомий колір пера.");
+          return;
+        }
+        penColor_ = *color;
+      } else if (id == NativeId::PenWidth) {
+        double number = 0;
+        if (!asNumber(instruction, argument, number)) {
+          return;
+        }
+        if (!(number > 0)) {
+          fail(instruction, "Товщина пера має бути додатним числом.");
+          return;
+        }
+        penWidth_ = number;
+      } else if (id == NativeId::PenCanvas) {
+        double width = 0;
+        double height = 0;
+        if (!asNumber(instruction, args[0], width) || !asNumber(instruction, args[1], height)) {
+          return;
+        }
+        if (!(width > 0) || !(height > 0) || width > 8192 || height > 8192) {
+          fail(instruction,
+               "Ширина і висота полотна мають бути додатними числами не більшими за 8192.");
+          return;
+        }
+        canvasWidth_ = width;
+        canvasHeight_ = height;
+        if (drawing_ != nullptr) {
+          drawing_->setSize(width, height);
+        }
+        homePen();
+      } else {
+        double number = 0;
+        if (!asNumber(instruction, argument, number)) {
+          return;
+        }
+        if (id == NativeId::Forward) {
+          movePen(number);
+        } else if (id == NativeId::Back) {
+          movePen(-number);
+        } else if (id == NativeId::TurnRight) {
+          heading_ += number;
+        } else {
+          heading_ -= number;
+        }
+      }
+      push(Value{});
+      return;
+    }
     fail(instruction, "Невідома вбудована дія.");
+  }
+
+  [[nodiscard]] static std::optional<std::uint32_t> penColor(std::string_view text) {
+    const std::string name = lowerUtf8(text);
+    if (name == "чорний") {
+      return 0x000000;
+    }
+    if (name == "білий") {
+      return 0xFFFFFF;
+    }
+    if (name == "червоний") {
+      return 0xDC2626;
+    }
+    if (name == "зелений") {
+      return 0x16A34A;
+    }
+    if (name == "синій") {
+      return 0x2563EB;
+    }
+    if (name == "жовтий") {
+      return 0xEAB308;
+    }
+    if (name.size() == 7 && name.front() == '#') {
+      std::uint32_t value = 0;
+      for (int index = 1; index < 7; ++index) {
+        const char character = name[static_cast<std::size_t>(index)];
+        int digit = -1;
+        if (character >= '0' && character <= '9') {
+          digit = character - '0';
+        } else if (character >= 'a' && character <= 'f') {
+          digit = character - 'a' + 10;
+        }
+        if (digit < 0) {
+          return std::nullopt;
+        }
+        value = (value << 4U) | static_cast<std::uint32_t>(digit);
+      }
+      return value;
+    }
+    return std::nullopt;
+  }
+
+  void homePen() {
+    penX_ = canvasWidth_ / 2.0;
+    penY_ = canvasHeight_ / 2.0;
+    heading_ = 0;
+  }
+
+  void movePen(double distance) {
+    const double radians = heading_ * std::numbers::pi / 180.0;
+    const double x = penX_ + std::sin(radians) * distance;
+    const double y = penY_ - std::cos(radians) * distance;
+    if (penDown_ && drawing_ != nullptr && distance != 0.0) {
+      drawing_->add(PenSegment{penX_, penY_, x, y, penColor_, penWidth_});
+    }
+    penX_ = x;
+    penY_ = y;
+  }
+
+  [[nodiscard]] bool decodeText(const Instruction &instruction, const Value &value,
+                                std::u32string &letters) {
+    if (value.kind != ValueKind::String) {
+      fail(instruction, "Очікувався текст.");
+      return false;
+    }
+    bool valid = true;
+    letters = decodeUtf8(value.text, valid);
+    if (!valid) {
+      fail(instruction, "Текст не є коректним UTF-8.");
+      return false;
+    }
+    return true;
+  }
+
+  [[nodiscard]] static Value stringValue(std::string text) {
+    Value value;
+    value.kind = ValueKind::String;
+    value.text = std::move(text);
+    return value;
   }
 
   void recordSet(const Instruction &instruction, const Chunk &chunk) {
@@ -1395,7 +1697,7 @@ private:
     Frame frame;
     frame.chunk = &function.chunk;
     frame.name = function.name;
-    frame.callLine = instruction.line;
+    rememberCall(frame, instruction);
     frame.locals.assign(function.localCount, Value{});
     frame.localInitialized.assign(function.localCount, false);
     if (!frame.locals.empty()) {
@@ -1427,7 +1729,7 @@ private:
     Frame frame;
     frame.chunk = &target.chunk;
     frame.name = target.name;
-    frame.callLine = instruction.line;
+    rememberCall(frame, instruction);
     frame.locals.assign(target.localCount, Value{});
     frame.localInitialized.assign(target.localCount, false);
     for (std::size_t index = 0; index < args.size() && index < frame.locals.size(); ++index) {
@@ -1696,18 +1998,19 @@ private:
 } // namespace
 
 ExecResult execute(const CompiledProgram &program, std::vector<Value> &globals,
-                   std::ostream &output, std::istream *input, const std::atomic<bool> *stop) {
-  Machine machine(program, globals, output, input, stop);
+                   std::ostream &output, std::istream *input, const std::atomic<bool> *stop,
+                   Drawing *drawing) {
+  Machine machine(program, globals, output, input, stop, nullptr, {}, drawing);
   return machine.run();
 }
 
 ExecResult executeDebug(const CompiledProgram &program, std::vector<Value> &globals,
                         std::ostream &output, std::istream *input, const std::atomic<bool> *stop,
-                        const DebugOptions &options, DebugCallback callback) {
+                        const DebugOptions &options, DebugCallback callback, Drawing *drawing) {
   if (!callback) {
-    return execute(program, globals, output, input, stop);
+    return execute(program, globals, output, input, stop, drawing);
   }
-  Machine machine(program, globals, output, input, stop, &options, std::move(callback));
+  Machine machine(program, globals, output, input, stop, &options, std::move(callback), drawing);
   return machine.run();
 }
 

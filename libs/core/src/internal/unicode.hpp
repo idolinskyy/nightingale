@@ -87,6 +87,28 @@ inline std::u32string decodeUtf8(std::string_view input, bool &ok) {
   return out;
 }
 
+inline char32_t upperUa(char32_t codePoint) {
+  if (codePoint >= U'a' && codePoint <= U'z') {
+    return static_cast<char32_t>(codePoint - U'a' + U'A');
+  }
+  switch (codePoint) {
+  case U'\u0454':
+    return U'\u0404';
+  case U'\u0456':
+    return U'\u0406';
+  case U'\u0457':
+    return U'\u0407';
+  case U'\u0491':
+    return U'\u0490';
+  default:
+    break;
+  }
+  if (codePoint >= 0x0430 && codePoint <= 0x044F) {
+    return static_cast<char32_t>(codePoint - 0x20);
+  }
+  return codePoint;
+}
+
 inline char32_t lowerUa(char32_t codePoint) {
   if (codePoint >= U'A' && codePoint <= U'Z') {
     return static_cast<char32_t>(codePoint - U'A' + U'a');

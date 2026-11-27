@@ -74,7 +74,8 @@ enum class StmtKind {
   For,
   Func,
   Include,
-  ExprStmt
+  ExprStmt,
+  Pen
 };
 
 struct Stmt {

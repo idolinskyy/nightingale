@@ -3,6 +3,7 @@
 #include <core/lexer.hpp>
 
 #include "editor_settings.hpp"
+#include "help_catalog.hpp"
 
 #include <QClipboard>
 #include <QDialog>
@@ -58,6 +59,7 @@ public:
     addTopic(language, QStringLiteral("нехай"), QStringLiteral("let"));
     addTopic(language, QStringLiteral("якщо"), QStringLiteral("if"));
     addTopic(language, QStringLiteral("Цикли"), QStringLiteral("loops"));
+    addTopic(language, QStringLiteral("Вкладеність"), QStringLiteral("nesting"));
     addTopic(language, QStringLiteral("написати"), QStringLiteral("print"));
     addTopic(language, QStringLiteral("прочитати"), QStringLiteral("read"));
     addTopic(language, QStringLiteral("Дії"), QStringLiteral("actions"));
@@ -66,11 +68,16 @@ public:
     addTopic(language, QStringLiteral("Списки"), QStringLiteral("lists"));
     addTopic(language, QStringLiteral("Записи"), QStringLiteral("records"));
     addTopic(language, QStringLiteral("Файли і час"), QStringLiteral("files"));
+    auto *catalog = addTopic(language, QStringLiteral("Слова і дії"), QStringLiteral("catalog"));
+    for (const HelpArticle &article : helpArticles()) {
+      addTopic(catalog, QString::fromUtf8(article.title), QString::fromUtf8(article.anchor));
+    }
     auto *editor = addTopic(nullptr, QStringLiteral("Редактор"), QStringLiteral("editor"));
     addTopic(editor, QStringLiteral("Мовний сервер"), QStringLiteral("lsp"));
     addTopic(editor, QStringLiteral("Доповнення"), QStringLiteral("completion"));
     addTopic(editor, QStringLiteral("Налагодження"), QStringLiteral("debug"));
     toc_->expandAll();
+    catalog->setExpanded(false);
 
     connect(toc_, &QTreeWidget::itemActivated, this,
             [this](QTreeWidgetItem *item) { showAnchor(item->data(0, Qt::UserRole).toString()); });
@@ -302,9 +309,19 @@ private:
       {QStringLiteral("сіяти"), QStringLiteral("operators")},
       {QStringLiteral("остача"), QStringLiteral("operators")},
       {QStringLiteral("модуль"), QStringLiteral("operators")},
+      {QStringLiteral("підрядок"), QStringLiteral("lists")},
+      {QStringLiteral("замінити"), QStringLiteral("lists")},
+      {QStringLiteral("розділити"), QStringLiteral("lists")},
+      {QStringLiteral("великими"), QStringLiteral("lists")},
+      {QStringLiteral("малими"), QStringLiteral("lists")},
+      {QStringLiteral("починається"), QStringLiteral("lists")},
+      {QStringLiteral("закінчується"), QStringLiteral("lists")},
     };
     if (word.isEmpty()) {
       return QStringLiteral("contents");
+    }
+    if (const QString catalog = helpCatalogAnchor(word); !catalog.isEmpty()) {
+      return catalog;
     }
     const auto found = topics.constFind(word);
     if (found != topics.cend()) {
@@ -451,7 +468,7 @@ private:
   }
 
   [[nodiscard]] static QString helpHtml() {
-    return QString::fromUtf8(R"html(
+    QString html = QString::fromUtf8(R"html(
 <a name="contents"></a><h1 id="contents">Довідка мови Соловей</h1>
 <p>Соловей — мова, у якій програма складається з українських речень.
 Кожне речення закінчується крапкою. Блок <code>якщо</code>, <code>поки</code>,
@@ -532,7 +549,9 @@ private:
 інакше
   написати «порожньо».
 кінець.</pre>
-<p><code>інакше</code> можна не писати. Умова може бути порівнянням, іменем або будь-яким виразом.</p>
+<p><code>інакше</code> можна не писати. Умова може бути порівнянням, іменем або будь-яким виразом.
+Усередині гілки можна знову писати <code>якщо</code>, <code>поки</code> і <code>для</code>.
+Внутрішній <code>кінець.</code> закриває внутрішній блок.</p>
 
 <a name="loops"></a><h2 id="loops">Цикли</h2>
 <pre>поки залишок &gt; 0
@@ -544,7 +563,27 @@ private:
 кінець.</pre>
 <p>Межі <code>для</code> включні: від 1 до 3 виконується тричі. Лічильник отримує наступне ціле на кожному оберті.
 <code>далі.</code> переходить до наступного оберту, <code>зупинити.</code> виходить із найближчого циклу.
+Усередині циклу можна писати інший цикл і <code>якщо</code>.
 Усередині циклу інший цикл із тим самим ім'ям лічильника тимчасово ховає зовнішній лічильник.</p>
+
+<a name="nesting"></a><h2 id="nesting">Вкладеність</h2>
+<pre>нехай n це 1.
+поки n &lt;= 2
+    якщо n = 1 тоді
+        написати «перший».
+    інакше
+        для кожного k від 1 до 2
+            написати k.
+        кінець.
+    кінець.
+    нехай n це n + 1.
+кінець.</pre>
+<p>Блоки входять один в один на будь-яку глибину: <code>якщо</code> в <code>поки</code>,
+<code>для</code> в гілці <code>інакше</code>, цикл у тілі дії. Кожен <code>кінець.</code>
+закриває найближчий ще відкритий блок, а <code>інакше</code> належить найближчому
+<code>якщо</code>. <code>зупинити</code> і <code>далі</code> стосуються найближчого циклу.
+<code>дія</code>, шаблон <code>запис … має</code> і <code>включити</code> стоять на верхньому
+рівні файлу, не всередині умови чи циклу.</p>
 
 <a name="print"></a><h2 id="print">написати</h2>
 <p><code>написати вираз.</code> друкує значення і переводить рядок.
@@ -616,9 +655,17 @@ private:
 <code>донизу</code> відкидає дробову частину в бік менших чисел, <code>догори</code> — у бік більших.
 <code>пі</code> не має аргументів. <code>сіяти з 1.</code> задає початок випадкових чисел для цього запуску,
 <code>випадкове з 1 та 6</code> дає ціле від першої межі до другої включно, а <code>випадкове</code> без аргументів — дробове від 0 до 1, не включаючи 1.</p>
+<p>Перо належить запуску. <code>опустити перо.</code> і <code>підняти перо.</code> керують слідом.
+<code>колір пера «синій».</code> приймає назву або <code>#rrggbb</code>.
+<code>товщина пера 4.</code> задає додатну товщину лінії.
+<code>полотно 400 на 400.</code> задає розмір один раз на верхньому рівні; без цього речення полотно 640 на 480.
+<code>уперед 80.</code>, <code>назад 40.</code>, <code>праворуч 90.</code> і <code>ліворуч 90.</code> рухають і повертають.
+<code>додому.</code> ставить перо в центр напрямком угору, <code>очистити малюнок.</code> стирає картину і повертає перо додому.
+Власне ім'я ховає цю дію.</p>
 <p>Унарний мінус слабший за степінь: <code>-2 ** 2</code> це <code>-(2 ** 2)</code>, тобто −4.
 <code>2 ** -2</code> підносить до степеня −2. Мінус перед числом, іменем або дужкою є унарним.
-Ділення на нуль і остача від ділення на нуль — помилка виконання. Результат, який не є скінченним числом, теж помилка.</p>
+Ділення на нуль і остача від ділення на нуль — помилка виконання. Результат, який не є скінченним числом, теж помилка.
+Помилка всередині дії показує, звідки її викликали: спершу найближчий виклик, далі зовнішні.</p>
 <p><code>+</code> між текстами або між текстом і іншим значенням з'єднує їх у текст.
 <code>%</code> — це остача, те саме, що дія <code>остача</code>.
 Дужки <code>(</code> і <code>)</code> змінюють порядок, як у математиці.</p>
@@ -637,6 +684,11 @@ private:
 нехай елемент 2 у числах це 9.</pre>
 <p>Номер елемента починається з одиниці. Для тексту є окреме читання літери:
 <code>літера 1 у імені</code>. Індекс має бути цілим числом в межах значення.
+<code>підрядок з «Соловей» та 1 та 4</code> бере шматок, обидва краї входять.
+<code>замінити з тексту та «а» та «б»</code> замінює всі входження.
+<code>розділити з тексту та «,»</code> повертає список; порожній роздільник — помилка.
+<code>великими</code> і <code>малими</code> міняють регістр українських і латинських літер.
+<code>починається з тексту та «Со»</code> і <code>закінчується з тексту та «ей»</code> дають <code>так</code> або <code>ні</code>.
 <code>нехай елемент номер у списку це значення.</code> записує елемент.
 <code>нехай елемент це 4.</code> лишається оголошенням імені <code>елемент</code>.
 Список не можна вкласти сам у себе, навіть через інший список або запис.
@@ -671,23 +723,38 @@ private:
         нехай поле y у собі це поле y у собі + dy.
         повернути себе.
     кінець.
+    дія показати дає
+        повернути поле x у собі.
+    кінець.
 кінець.
-нехай а це точка з x 1 та y 2.
+нехай точка це запис з x 2 та y 5.
+нехай а це точка.
 нехай б це а.
 зсунути у а з dx = 3 та dy = 4.
 написати поле x у б.</pre>
-<p>Запис зберігає іменовані поля. Поле читають і записують реченням
-<code>поле ім'я у запису</code>. Кілька імен одного запису бачать ту саму зміну.
-Запис не може містити сам себе. Шаблон <code>запис точка має … кінець.</code>
-має дії. <code>себе</code> і <code>собі</code> — це той самий запис, його не передають у виклику.
-Виклик: дія, потім <code>у</code> і запис, далі звичайні або всі іменовані аргументи.
-<code>точка з x 1 та y 2</code> створює запис цього шаблону. Голий <code>запис з</code> дій не має.</p>
+<p>Шаблон і зразок із тим самим іменем працюють разом.
+<code>запис точка має … кінець.</code> описує дії. Кілька дій пишуть в одному шаблоні
+підряд: кожна починається з <code>дія</code> і закривається своїм <code>кінець.</code>
+Останній <code>кінець.</code> закриває сам шаблон. Другий <code>запис точка має</code>
+не додає дій до першого: шаблон із цим іменем уже оголошено.
+Та сама назва дії в одному шаблоні вдруге теж є помилкою.
+<code>нехай точка це запис з x 2 та y 5</code>
+задає початкові поля, а не другу змінну. <code>нехай а це точка</code> створює новий запис:
+зі зразком це <code>x 2</code> та <code>y 5</code>, без зразка поля, згадані в діях шаблону, є
+<code>порожнє</code>. <code>точка з x 1</code> замінює названі поля і лишає решті значення зі зразка.
+Кожне таке створення дає окремий запис. <code>нехай б це а</code> і далі бачить той самий запис.
+Без шаблону <code>нехай точка це запис з …</code> лишається одним спільним записом без дій.
+<code>себе</code> і <code>собі</code> у дії — це сам запис. Запис не може містити сам себе.
+Окремі слова розписано в розділі «Слова і дії».</p>
 
 <a name="files"></a><h2 id="files">Файли і час</h2>
 <p><code>прочитати файл з «нотатки.txt»</code> повертає вміст файлу текстом.
 <code>записати з «нотатки.txt» та «рядок».</code> додає текст у кінець.
 <code>зараз</code> повертає поточний час текстом <code>РРРР-ММ-ДД ГГ:ХХ:СС</code>.</p>
 
+)html");
+    html += helpCatalogHtml();
+    html += QString::fromUtf8(R"html(
 <a name="editor"></a><h2 id="editor">Редактор</h2>
 <p>Редактор підсвічує службові слова, знаки операторів, текст, коментарі, числа
 і латинські літери в іменах. Хвилясте підкреслення показує діагностику.
@@ -746,6 +813,7 @@ Enter ставить новий рядок на рівень блоку. Tab д�
 Той самий режим у команді: <code>nightingale --налагоджувати файл.слв --точка 12</code>,
 далі слова <code>продовжити</code>, <code>крок</code>, <code>усередину</code> або <code>зупинити</code>.</p>
 )html");
+    return html;
   }
 
   QLineEdit *search_ = nullptr;

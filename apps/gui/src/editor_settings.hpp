@@ -138,6 +138,20 @@ struct WindowThemeSettings {
   return mixColors(base, QColor(186, 122, 36), 30);
 }
 
+[[nodiscard]] inline QColor currentLineBand(const QColor &base) {
+  if (base.lightness() >= 128) {
+    return mixColors(base, QColor(15, 23, 42), 5);
+  }
+  return mixColors(base, QColor(248, 250, 252), 7);
+}
+
+[[nodiscard]] inline QColor matchBand(const QColor &base) {
+  if (base.lightness() >= 128) {
+    return mixColors(base, QColor(14, 116, 144), 22);
+  }
+  return mixColors(base, QColor(103, 232, 249), 28);
+}
+
 [[nodiscard]] inline QColor debugAccent(const QColor &base) {
   return base.lightness() >= 128 ? QColor(146, 84, 0) : QColor(212, 150, 52);
 }
