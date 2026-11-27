@@ -10,6 +10,7 @@ build=$1
 dest=$2
 gui=$build/apps/gui/nightingale-gui
 cli=$build/apps/cli/nightingale
+lsp=$build/apps/lsp/nightingale-lsp
 
 if [ ! -x "$gui" ] || [ ! -x "$cli" ]; then
   echo "Не знайдено зібрані nightingale і nightingale-gui." >&2
@@ -28,30 +29,29 @@ mkdir -p "$dest/bin" "$dest/lib" "$dest/plugins"
 
 cp "$gui" "$dest/bin/nightingale-gui"
 cp "$cli" "$dest/bin/nightingale"
+if [ -x "$lsp" ]; then
+  cp "$lsp" "$dest/bin/nightingale-lsp"
+fi
 
 copy_qt() {
   binary=$1
-  ldd "$binary" | awk '/=>/ {print $3}' | while read -r library; do
-    case $library in
-      "$qtroot"/*)
-        name=$(basename "$library")
-        if [ -f "$library" ] && [ ! -e "$dest/lib/$name" ]; then
-          cp "$library" "$dest/lib/$name"
-        fi
-        ;;
-    esac
-  done
+  LD_LIBRARY_PATH="$qtroot/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" ldd "$binary" 2>/dev/null \
+    | awk '/=>/ {print $3}' | while read -r library; do
+      case $library in
+        "$qtroot"/*)
+          name=$(basename "$library")
+          if [ -f "$library" ] && [ ! -e "$dest/lib/$name" ]; then
+            cp -L "$library" "$dest/lib/$name"
+            echo new
+          fi
+          ;;
+      esac
+    done
 }
-
-copy_qt "$dest/bin/nightingale-gui"
 
 if [ -d "$qtroot/plugins/platforms" ]; then
   mkdir -p "$dest/plugins/platforms"
   cp "$qtroot/plugins/platforms/"*.so "$dest/plugins/platforms/" 2>/dev/null || true
-  for plugin in "$dest/plugins/platforms/"*.so; do
-    [ -f "$plugin" ] || continue
-    copy_qt "$plugin"
-  done
 fi
 if [ -d "$qtroot/plugins/iconengines" ]; then
   mkdir -p "$dest/plugins/iconengines"
@@ -61,6 +61,21 @@ if [ -d "$qtroot/plugins/imageformats" ]; then
   mkdir -p "$dest/plugins/imageformats"
   cp "$qtroot/plugins/imageformats/"libqsvg.so "$dest/plugins/imageformats/" 2>/dev/null || true
 fi
+
+added=1
+while [ "$added" = 1 ]; do
+  added=0
+  found=$(
+    find "$dest" -type f \( -name '*.so' -o -name '*.so.*' -o -perm -111 \) -print \
+      | while read -r binary; do
+          copy_qt "$binary"
+        done \
+      | grep -c new || true
+  )
+  if [ "${found:-0}" -gt 0 ]; then
+    added=1
+  fi
+done
 
 cat > "$dest/bin/qt.conf" << 'EOF'
 [Paths]

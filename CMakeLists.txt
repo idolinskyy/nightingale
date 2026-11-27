@@ -2,7 +2,8 @@ cmake_minimum_required(VERSION 3.25)
 
 project(
     nightingale
-    VERSION 1.0.0
+    VERSION 0.1.0
+    DESCRIPTION "Nightingale, a Ukrainian programming language"
     LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 23)
@@ -20,6 +21,7 @@ option(ENABLE_CLANG_TIDY "Run clang-tidy while compiling project targets" OFF)
 
 add_library(project_options INTERFACE)
 add_library(Project::Options ALIAS project_options)
+target_compile_definitions(project_options INTERFACE NIGHTINGALE_VERSION="${PROJECT_VERSION}")
 
 if(ENABLE_SANITIZERS)
     if(WIN32 OR NOT CMAKE_CXX_COMPILER_ID MATCHES "^(GNU|Clang|AppleClang)$")
@@ -47,7 +49,6 @@ target_compile_options(project_warnings INTERFACE
         -Wall -Wextra -Wpedantic -Wnon-virtual-dtor>
 )
 
-# 2. Надвимогливі попередження: тільки для бізнес-логіки
 add_library(project_strict_warnings INTERFACE)
 add_library(Project::StrictWarnings ALIAS project_strict_warnings)
 

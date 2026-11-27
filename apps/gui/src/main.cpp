@@ -2347,6 +2347,7 @@ private:
 int main(int argc, char **argv) {
   QApplication application(argc, argv);
   QApplication::setApplicationName(QStringLiteral("Соловей"));
+  QApplication::setApplicationVersion(QStringLiteral(NIGHTINGALE_VERSION));
   IdeWindow window;
   window.show();
   return application.exec();

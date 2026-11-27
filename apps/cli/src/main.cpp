@@ -9,7 +9,8 @@
 namespace {
 
 void printHelp() {
-  std::println("Соловей — інтерпретатор керованої української.");
+  std::println("Соловей {}.", NIGHTINGALE_VERSION);
+  std::println("  nightingale --версія          показати номер версії");
   std::println("  nightingale файл.слв           виконати програму");
   std::println("  nightingale файл.слвб         виконати зібраний байткод");
   std::println("  nightingale --перевірити файл зібрати джерело без запуску");
@@ -292,6 +293,10 @@ int main(int argc, char **argv) {
   const std::string argument = argv[1];
   if (argument == "--допомога" || argument == "--help" || argument == "-h") {
     printHelp();
+    return 0;
+  }
+  if (argument == "--версія" || argument == "--version") {
+    std::println("Соловей {}", NIGHTINGALE_VERSION);
     return 0;
   }
   if (argument == "--зібрати") {

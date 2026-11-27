@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Соловей
+GenericName=Редактор Солов'я
+Comment=Редактор української мови програмування
+Exec=nightingale-gui
+Icon=nightingale
+Terminal=false
+Categories=Development;IDE;
+StartupNotify=true

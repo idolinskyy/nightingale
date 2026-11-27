@@ -846,7 +846,7 @@ private:
                                       {"hoverProvider", json::boolean(true)},
                                       {"documentFormattingProvider", json::boolean(true)}})},
        {"serverInfo", json::object({{"name", json::string("nightingale-lsp")},
-                                    {"version", json::string("1.0.0")}})}});
+                                    {"version", json::string(NIGHTINGALE_VERSION)}})}});
   }
 
   void updateDocument(const std::string &method, const json::Value *params) {
