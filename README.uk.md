@@ -9,6 +9,9 @@
 написати «Привіт, », ім'я, «!».
 ```
 
+<img width="1919" height="1044" alt="image" src="https://github.com/user-attachments/assets/e6bbc14f-53c0-46ea-b11e-1438ddb80d93" />
+
+
 Три програми з однієї збірки:
 
 | Файл | Що це |
