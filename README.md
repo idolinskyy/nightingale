@@ -23,7 +23,7 @@ With no arguments, `nightingale` reads sentences from the terminal. The arrow ke
 
 The program is GNU GPL version 3, in [LICENSE](LICENSE). Libraries used beside the program's own code are listed in [NOTICE](NOTICE).
 
-The source version is 0.1.0. `packaging/linux/release.sh` builds the Linux packages.
+The source version is 0.2.0. The change notes are in [CHANGELOG.md](CHANGELOG.md). `packaging/linux/release.sh` builds the Linux packages.
 
 ## Requirements
 
@@ -91,7 +91,7 @@ Clangd reads `build/gui/compile_commands.json` (see `.clangd`). Restart it after
 | `ENABLE_SANITIZERS` | OFF | ASan and UBSan |
 | `ENABLE_CLANG_TIDY` | OFF | Analysis while compiling |
 
-## Packages for 0.1
+## Packages for 0.2
 
 The script builds the `release` preset, then writes a `.deb` and an AppImage into `dist/`. Git ignores `dist/`.
 
@@ -102,12 +102,12 @@ CMAKE_PREFIX_PATH=/path/to/qt/gcc_64 packaging/linux/release.sh
 Omit `CMAKE_PREFIX_PATH` when CMake already finds the same Qt 6 kit, including Svg. Separately:
 
 ```sh
-packaging/linux/deb.sh build/release dist/nightingale_0.1.0_amd64.deb
-packaging/linux/appimage.sh build/release dist/nightingale-0.1.0-amd64.AppImage
+packaging/linux/deb.sh build/release dist/nightingale_0.2.0_amd64.deb
+packaging/linux/appimage.sh build/release dist/nightingale-0.2.0-amd64.AppImage
 ```
 
 The `.deb` installs the command, the editor, and the language server in `/usr/bin`, and places the Qt libraries in `/opt/nightingale`. zlib, GMP, Hunspell, and the graphics libraries come from the system that built the package. `hunspell-uk` is only recommended: at run time the program looks for `uk_UA` in the standard directories of the machine where it is launched. A package built on another machine may refuse to install here when the library package names differ.
 
-The AppImage opens the editor. The command inside the image is `./nightingale-0.1.0-amd64.AppImage --cli --версія`. The language server is `--lsp`. The image carries the Qt kit it was built with and still needs the system glibc, libstdc++ (GLIBCXX_3.4.32), and the X11, OpenGL, and font libraries. It is not a package for an older distribution.
+The AppImage opens the editor. The command inside the image is `./nightingale-0.2.0-amd64.AppImage --cli --версія`. The language server is `--lsp`. The image carries the Qt kit it was built with and still needs the system glibc, libstdc++ (GLIBCXX_3.4.32), and the X11, OpenGL, and font libraries. It is not a package for an older distribution.
 
 Both packages contain `LICENSE`, `NOTICE`, the Lucide icon license, and, when the build machine has them, the zlib, GMP, Hunspell, and LGPL-3 texts.

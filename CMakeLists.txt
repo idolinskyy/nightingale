@@ -2,7 +2,7 @@ cmake_minimum_required(VERSION 3.25)
 
 project(
     nightingale
-    VERSION 0.1.0
+    VERSION 0.2.0
     DESCRIPTION "Nightingale, a Ukrainian programming language"
     LANGUAGES CXX)
 

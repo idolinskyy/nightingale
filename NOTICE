@@ -1,4 +1,4 @@
-Соловей (nightingale) 0.1
+Соловей (nightingale) 0.2
 Copyright (C) 2026 Ihor Dolinskyi
 
 Програма вільна: її можна поширювати і змінювати за умовами GNU General Public
@@ -47,7 +47,7 @@ Qt 6 (Widgets, Concurrent, Svg)
     Цей файл входить у пакунки поруч із програмою.
 
 Catch2
-    Лише збірка тестів. У бінарники, .deb і AppImage версії 0.1 Catch2 не
+    Лише збірка тестів. У бінарники, .deb і AppImage версії 0.2 Catch2 не
     входить. Ліцензія Boost Software License 1.0:
     https://github.com/catchorg/Catch2/blob/devel/LICENSE.txt
 

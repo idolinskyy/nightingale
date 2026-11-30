@@ -23,7 +23,7 @@
 
 Ліцензія програми — GNU GPL версії 3, файл [LICENSE](LICENSE). Бібліотеки, які програма використовує окремо, перелічено в [NOTICE](NOTICE).
 
-Версія вихідних текстів — 0.1.0. Пакунки Linux збирає `packaging/linux/release.sh`.
+Версія вихідних текстів — 0.2.0. Опис змін — у [CHANGELOG.md](CHANGELOG.md). Пакунки Linux збирає `packaging/linux/release.sh`.
 
 ## Вимоги
 
@@ -91,7 +91,7 @@ Clangd читає `build/gui/compile_commands.json` (файл `.clangd`). Піс
 | `ENABLE_SANITIZERS`         | OFF    | ASan і UBSan                                   |
 | `ENABLE_CLANG_TIDY`         | OFF    | Аналіз під час компіляції                      |
 
-## Пакунки 0.1
+## Пакунки 0.2
 
 Скрипт збирає пресет `release`, потім `.deb` і AppImage у каталог `dist/`. Каталог `dist/` ігнорується git.
 
@@ -102,12 +102,12 @@ CMAKE_PREFIX_PATH=/шлях/до/qt/gcc_64 packaging/linux/release.sh
 `CMAKE_PREFIX_PATH` не потрібен, якщо CMake сам знаходить той самий Qt 6 з компонентом Svg. Окремо:
 
 ```sh
-packaging/linux/deb.sh build/release dist/nightingale_0.1.0_amd64.deb
-packaging/linux/appimage.sh build/release dist/nightingale-0.1.0-amd64.AppImage
+packaging/linux/deb.sh build/release dist/nightingale_0.2.0_amd64.deb
+packaging/linux/appimage.sh build/release dist/nightingale-0.2.0-amd64.AppImage
 ```
 
 `.deb` ставить команду, редактор і мовний сервер у `/usr/bin`, а бібліотеки Qt — у `/opt/nightingale`. Залежності zlib, GMP, Hunspell і графічних бібліотек беруться з системи, на якій зібрано пакунок. Словник `hunspell-uk` лише рекомендований: під час запуску програма шукає `uk_UA` у стандартних каталогах тієї системи, де її запустили. Пакунок, зібраний на іншій машині, на цю систему може не встановитися, якщо назви пакунків бібліотек інші.
 
-AppImage відкриває редактор. Команда всередині образу: `./nightingale-0.1.0-amd64.AppImage --cli --версія`. Мовний сервер: `--lsp`. Образ містить Qt цього комплекту і все одно потребує системні glibc, libstdc++ (GLIBCXX_3.4.32) та бібліотеки X11, OpenGL і шрифтів. Це не переносний пакунок для старішого дистрибутива.
+AppImage відкриває редактор. Команда всередині образу: `./nightingale-0.2.0-amd64.AppImage --cli --версія`. Мовний сервер: `--lsp`. Образ містить Qt цього комплекту і все одно потребує системні glibc, libstdc++ (GLIBCXX_3.4.32) та бібліотеки X11, OpenGL і шрифтів. Це не переносний пакунок для старішого дистрибутива.
 
 У обидва пакунки входять `LICENSE`, `NOTICE`, ліцензія піктограм Lucide і, якщо вони є в системі збірки, тексти zlib, GMP, Hunspell і LGPL-3.
