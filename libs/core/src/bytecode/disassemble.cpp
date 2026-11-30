@@ -107,8 +107,75 @@ namespace {
     return "LIST_EVERY";
   case Op::ListSome:
     return "LIST_SOME";
+  case Op::ExpectBool:
+    return "EXPECT_BOOL";
+  case Op::RejectZero:
+    return "REJECT_ZERO";
   }
   return "OP";
+}
+
+[[nodiscard]] const char *schoolNativeName(std::uint32_t id) {
+  if (id < static_cast<std::uint32_t>(NativeId::E) ||
+      id > static_cast<std::uint32_t>(NativeId::Percent)) {
+    return nullptr;
+  }
+  switch (static_cast<NativeId>(id)) {
+  case NativeId::E:
+    return "е";
+  case NativeId::Sin:
+    return "синус";
+  case NativeId::Cos:
+    return "косинус";
+  case NativeId::Tan:
+    return "тангенс";
+  case NativeId::Cot:
+    return "котангенс";
+  case NativeId::Asin:
+    return "арксинус";
+  case NativeId::Acos:
+    return "арккосинус";
+  case NativeId::Atan:
+    return "арктангенс";
+  case NativeId::Acot:
+    return "арккотангенс";
+  case NativeId::Radians:
+    return "радіани";
+  case NativeId::Degrees:
+    return "градуси";
+  case NativeId::Exp:
+    return "експонента";
+  case NativeId::Ln:
+    return "натуральний-логарифм";
+  case NativeId::Log10:
+    return "десятковий-логарифм";
+  case NativeId::Log:
+    return "логарифм";
+  case NativeId::Root:
+    return "корінь";
+  case NativeId::Gcd:
+    return "нсд";
+  case NativeId::Lcm:
+    return "нск";
+  case NativeId::Factorial:
+    return "факторіал";
+  case NativeId::Permutations:
+    return "перестановки";
+  case NativeId::Combinations:
+    return "комбінації";
+  case NativeId::Arrangements:
+    return "розміщення";
+  case NativeId::Sign:
+    return "знак";
+  case NativeId::Hypot:
+    return "гіпотенуза";
+  case NativeId::Mean:
+    return "середнє";
+  case NativeId::Percent:
+    return "відсоток";
+  default:
+    return nullptr;
+  }
 }
 
 [[nodiscard]] std::string showConstant(const Constant &constant) {
@@ -175,6 +242,9 @@ namespace {
     if (instruction.a == static_cast<std::uint32_t>(NativeId::Read)) {
       const char *mode = instruction.b == 1 ? "число" : instruction.b == 2 ? "логічне" : "текст";
       return std::format("{}  прочитати  {}", instruction.a, mode);
+    }
+    if (const char *school = schoolNativeName(instruction.a)) {
+      return std::format("{}  {}  argc {}", instruction.a, school, instruction.b);
     }
     const char *name =
       instruction.a == static_cast<std::uint32_t>(NativeId::Length)        ? "довжина"

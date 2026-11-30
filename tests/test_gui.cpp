@@ -41,7 +41,10 @@
 #include <QToolBar>
 
 #include <algorithm>
+#include <chrono>
 #include <cstdlib>
+#include <filesystem>
+#include <fstream>
 #include <memory>
 #include <sstream>
 #include <stdexcept>
@@ -1210,6 +1213,63 @@ TEST_CASE("Background checking uses the latest source without executing it", "[g
   QTimer::singleShot(50, &loop, &QEventLoop::quit);
   loop.exec();
   REQUIRE(calls == 2);
+}
+
+TEST_CASE("Background checking rereads an included file from disk", "[gui]") {
+  qputenv("QT_QPA_PLATFORM", "offscreen");
+  int argc = 1;
+  char applicationName[] = "include-check";
+  char *argv[] = {applicationName, nullptr};
+  QApplication application(argc, argv);
+  const auto directory = std::filesystem::temp_directory_path() / "nightingale-gui-include";
+  std::filesystem::remove_all(directory);
+  std::filesystem::create_directories(directory);
+  const auto included = directory / "бік.слв";
+  const auto entry = directory / "вхід.слв";
+  {
+    std::ofstream child(included);
+    child << "нехай x це 1.\n";
+    std::ofstream parent(entry);
+    parent << "включити «бік.слв».\nнаписати x.\n";
+  }
+  QPlainTextEdit editor;
+  QEventLoop loop;
+  ngl::core::RunResult result;
+  int calls = 0;
+  const std::string entryPath = entry.string();
+  SourceChecker checker(
+    &editor,
+    [&](const ngl::core::RunResult &checked) {
+      result = checked;
+      ++calls;
+      loop.quit();
+    },
+    nullptr, 0,
+    [entryPath](const std::string &source) {
+      ngl::core::Engine engine;
+      return engine.check(source, entryPath);
+    });
+  QTimer::singleShot(5000, &loop, &QEventLoop::quit);
+  editor.setPlainText(QStringLiteral("включити «бік.слв».\nнаписати x.\n"));
+  loop.exec();
+  REQUIRE(calls >= 1);
+  REQUIRE(result.diagnostics.empty());
+  REQUIRE(result.included.size() == 1);
+  const QString unchanged = editor.toPlainText();
+  {
+    std::ofstream child(included);
+    child << "нехай x це .\n";
+  }
+  std::filesystem::last_write_time(included, std::filesystem::file_time_type::clock::now() +
+                                               std::chrono::seconds(2));
+  const int seen = calls;
+  QTimer::singleShot(5000, &loop, &QEventLoop::quit);
+  loop.exec();
+  REQUIRE(calls > seen);
+  REQUIRE(result.status == ngl::core::RunStatus::Error);
+  REQUIRE(result.diagnostics.front().message.find("Очікувався вираз") != std::string::npos);
+  REQUIRE(editor.toPlainText() == unchanged);
+  std::filesystem::remove_all(directory);
 }
 
 TEST_CASE("Background checking ignores an older result completed later", "[gui]") {

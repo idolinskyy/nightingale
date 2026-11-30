@@ -87,6 +87,7 @@ struct Stmt {
   std::vector<std::string> params;
   std::unique_ptr<Expr> expr;
   std::unique_ptr<Expr> expr2;
+  std::unique_ptr<Expr> expr3;
   std::vector<std::unique_ptr<Expr>> args;
   std::vector<std::unique_ptr<Stmt>> thenBody;
   std::vector<std::unique_ptr<Stmt>> elseBody;

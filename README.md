@@ -2,7 +2,7 @@
 
 [Українська](README.uk.md)
 
-Nightingale (Соловей) is a programming language of Ukrainian sentences, plus a command, a Qt editor, and a language server. The language rules, examples, and limits are in the editor help: `F1`, or Help → Contents. The files `examples/*.слв` open from File → Examples.
+Nightingale (Соловей) is a programming language of Ukrainian sentences, plus a command, a Qt editor, and a language server. The language rules, examples, and limits are in the editor help: `F1`, or Help → Contents. The files `examples/*.слв` open from File → Examples. Sine, cosine, tangent, logarithms, roots, factorial, and the rest of the school mathematics through grade 11 are available in every program. Angles are in degrees. Factorial, permutations, combinations, arrangements, and least common multiples stay exact integers.
 
 ```text
 нехай ім'я це «Олена».
@@ -17,7 +17,9 @@ One build produces three programs:
 | --- | --- |
 | `nightingale` | Run `.слв` or `.слвб`, check, assemble, disassemble, debug |
 | `nightingale-gui` | Editor |
-| `nightingale-lsp` | A separate language server for another editor. The Nightingale window does not start it |
+| `nightingale-lsp` | A separate language server for another editor. The Nightingale window does not start it. |
+
+With no arguments, `nightingale` reads sentences from the terminal. The arrow keys walk the history and Tab completes a word. History is `dialog` under `$XDG_STATE_HOME/nightingale` or `~/.local/state/nightingale`; debugger commands are kept apart in `debug`. A pause also accepts `де`, `змінні`, `стек`, `точка`, `прибрати`, and `до`. `nightingale --допомога` prints the full list.
 
 The program is GNU GPL version 3, in [LICENSE](LICENSE). Libraries used beside the program's own code are listed in [NOTICE](NOTICE).
 
@@ -29,7 +31,7 @@ Exercised on Linux x86_64, Ubuntu 24.04, GCC 16, CMake 3.28, and Qt 6.12. The pa
 
 Required:
 
-- CMake 3.25 or newer, and Ninja. The project does not download its dependencies, except Catch2 when the tests are enabled and Catch2 is not already installed.
+- CMake 3.25 or newer, and Ninja. There is no Visual Studio generator. Configuration downloads replxx for the command's history, highlighting, and completion. Catch2 is downloaded for the tests only when it is not already installed.
 - A C++23 compiler with `<format>` and `<print>`. If those headers are missing, the failure is in the standard library.
 - zlib headers (`zlib1g-dev` on Debian and Ubuntu). Configuration stops without zlib, because compressed `.слвб` files are part of the engine.
 - For the editor, Qt 6 Widgets, Concurrent, and Svg, including `moc`. On Debian and Ubuntu the packages are `qt6-base-dev` and `qt6-svg-dev`. The project does not download Qt. If the kit is outside the system prefix, pass the directory that contains `lib/cmake/Qt6` as `CMAKE_PREFIX_PATH`. Svg has to belong to that same kit; otherwise CMake reports that Qt6Svg was not found.
@@ -37,7 +39,8 @@ Required:
 
 Optional:
 
-- Hunspell (`libhunspell-dev`) and the UTF-8 dictionary pair `uk_UA.aff` / `uk_UA.dic` (`hunspell-uk`). Configuration still succeeds when either is missing, and the program keeps its built-in endings. The CMake line `Ukrainian name forms` reports which mode was selected. Paths discovered at configure time are compiled into the binary and must exist at those same paths when the program runs. A binary linked with Hunspell also needs the shared library at run time. Disable the search with `-DENABLE_HUNSPELL=OFF`. Override the files with `-DHUNSPELL_UK_AFF` and `-DHUNSPELL_UK_DIC`.
+- Hunspell (`libhunspell-dev`) and the UTF-8 dictionary pair `uk_UA.aff` / `uk_UA.dic` (`hunspell-uk`). Configuration still succeeds when the library is missing, and the program keeps its built-in endings. The dictionary itself is found at run time: `NIGHTINGALE_HUNSPELL_AFF` and `NIGHTINGALE_HUNSPELL_DIC`, then `uk_UA` beside the executable, then `/usr/share/hunspell`, `/usr/local/share/hunspell`, and `/usr/share/myspell/dicts`. A path discovered at configure time is only the last fallback. A binary linked with Hunspell also needs the shared library at run time. Disable the search with `-DENABLE_HUNSPELL=OFF`.
+- GMP (`libgmp-dev`). Exact integers for factorial, permutations, combinations, arrangements, and least common multiples once the result no longer fits an ordinary number. Configuration still succeeds when the library is missing: factorial and permutations stay within 0…18, and combinations, arrangements, and LCM stop when the result does not fit an ordinary number. Disable with `-DENABLE_GMP=OFF`.
 - Catch2 3 for tests. Without the `catch2` package, the first configuration fetches v3.5.2 into the build directory and needs network access. `-DBUILD_TESTS=OFF` skips both the tests and that download.
 - clang-format, clang-tidy, and clangd.
 
@@ -83,6 +86,7 @@ Clangd reads `build/gui/compile_commands.json` (see `.clangd`). Restart it after
 | `BUILD_GUI` | ON | Editor. Requires Qt 6 |
 | `BUILD_TESTS` | ON | Catch2 and `ctest`. Off in the `release` preset |
 | `ENABLE_HUNSPELL` | ON | Dictionary when it is found |
+| `ENABLE_GMP` | ON | Exact integers when libgmp is found |
 | `ENABLE_WARNINGS_AS_ERRORS` | OFF | Warnings fail the build |
 | `ENABLE_SANITIZERS` | OFF | ASan and UBSan |
 | `ENABLE_CLANG_TIDY` | OFF | Analysis while compiling |
@@ -102,8 +106,8 @@ packaging/linux/deb.sh build/release dist/nightingale_0.1.0_amd64.deb
 packaging/linux/appimage.sh build/release dist/nightingale-0.1.0-amd64.AppImage
 ```
 
-The `.deb` installs the command, the editor, and the language server in `/usr/bin`, and places the Qt libraries in `/opt/nightingale`. zlib, Hunspell, and the graphics libraries come from the system that built the package. `hunspell-uk` is only recommended: the binary looks for `uk_UA` at the paths from configure time. A package built on another machine may refuse to install here when the library package names differ.
+The `.deb` installs the command, the editor, and the language server in `/usr/bin`, and places the Qt libraries in `/opt/nightingale`. zlib, GMP, Hunspell, and the graphics libraries come from the system that built the package. `hunspell-uk` is only recommended: at run time the program looks for `uk_UA` in the standard directories of the machine where it is launched. A package built on another machine may refuse to install here when the library package names differ.
 
 The AppImage opens the editor. The command inside the image is `./nightingale-0.1.0-amd64.AppImage --cli --версія`. The language server is `--lsp`. The image carries the Qt kit it was built with and still needs the system glibc, libstdc++ (GLIBCXX_3.4.32), and the X11, OpenGL, and font libraries. It is not a package for an older distribution.
 
-Both packages contain `LICENSE`, `NOTICE`, the Lucide icon license, and, when the build machine has them, the zlib, Hunspell, and LGPL-3 texts.
+Both packages contain `LICENSE`, `NOTICE`, the Lucide icon license, and, when the build machine has them, the zlib, GMP, Hunspell, and LGPL-3 texts.

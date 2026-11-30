@@ -9,6 +9,7 @@
 #include <csignal>
 #include <cstdint>
 #include <cstdlib>
+#include <filesystem>
 #include <fstream>
 #include <iostream>
 #include <iterator>
@@ -708,6 +709,7 @@ private:
   std::uint64_t revision_ = 0;
   int delay_ = delayMilliseconds();
   std::unordered_map<std::string, Document> documents_;
+  std::unordered_map<std::string, std::filesystem::file_time_type> includeTimes_;
   std::vector<std::string> published_;
   ngl::core::Engine engine_;
 
@@ -896,15 +898,39 @@ private:
            json::object({{"uri", json::string(uri)}, {"diagnostics", json::array()}}));
   }
 
+  [[nodiscard]] static std::filesystem::file_time_type includeStamp(const std::string &path) {
+    std::error_code error;
+    const auto stamp = std::filesystem::last_write_time(path, error);
+    return error ? std::filesystem::file_time_type{} : stamp;
+  }
+
+  [[nodiscard]] bool includedFilesChanged() const {
+    for (const auto &[path, seen] : includeTimes_) {
+      if (includeStamp(path) != seen) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   void diagnosticLoop() {
     std::uint64_t seen = 0;
     while (true) {
       std::vector<std::pair<std::string, Document>> documents;
       {
         std::unique_lock lock(mutex_);
-        wake_.wait(lock, [&] { return stopping_ || dirty_; });
+        if (!dirty_) {
+          wake_.wait_for(lock, std::chrono::milliseconds(delay_),
+                         [&] { return stopping_ || dirty_; });
+        }
         if (stopping_) {
           return;
+        }
+        if (!dirty_) {
+          if (!includedFilesChanged()) {
+            continue;
+          }
+          dirty_ = true;
         }
         const std::uint64_t token = revision_;
         const bool changed = wake_.wait_for(lock, std::chrono::milliseconds(delay_),
@@ -921,8 +947,12 @@ private:
       }
       std::vector<std::pair<std::string, json::Value>> batches;
       std::vector<std::string> touched;
+      std::unordered_map<std::string, std::filesystem::file_time_type> freshTimes;
       for (const auto &[uri, document] : documents) {
         const auto result = engine_.check(document.text, document.path);
+        for (const std::string &path : result.included) {
+          freshTimes.insert_or_assign(path, includeStamp(path));
+        }
         std::unordered_map<std::string, json::Value> byPath;
         for (const ngl::core::Diagnostic &diagnostic : result.diagnostics) {
           const std::string path = diagnostic.path.empty() ? document.path : diagnostic.path;
@@ -960,6 +990,7 @@ private:
           dirty_ = true;
           continue;
         }
+        includeTimes_ = std::move(freshTimes);
         for (const std::string &uri : published_) {
           if (std::find(touched.begin(), touched.end(), uri) == touched.end()) {
             stale.push_back(uri);

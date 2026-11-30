@@ -365,6 +365,25 @@ TEST_CASE("Language server keeps an included file on its own diagnostic", "[lsp]
     }
   }
   REQUIRE(sawIncluded);
+  {
+    std::ofstream child(included);
+    child << "нехай y це .\n";
+  }
+  std::filesystem::last_write_time(included, std::filesystem::file_time_type::clock::now() +
+                                               std::chrono::seconds(2));
+  bool sawRewrite = false;
+  const auto later = std::chrono::steady_clock::now() + std::chrono::milliseconds(2000);
+  while (std::chrono::steady_clock::now() < later && !sawRewrite) {
+    const auto note = session.read(200);
+    if (!note || note->find("publishDiagnostics") == std::string::npos) {
+      continue;
+    }
+    if (note->find("%D0%B1%D1%96%D0%BA.%D1%81%D0%BB%D0%B2") != std::string::npos &&
+        note->find("Очікувався вираз") != std::string::npos) {
+      sawRewrite = true;
+    }
+  }
+  REQUIRE(sawRewrite);
   session.send(R"({"jsonrpc":"2.0","id":3,"method":"shutdown"})");
   REQUIRE(session.read());
   REQUIRE(session.finish() == 0);

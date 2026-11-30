@@ -188,6 +188,56 @@ std::uint32_t reuseLocalSlots(Chunk &chunk, std::uint32_t slotCount, std::uint32
   return true;
 }
 
+[[nodiscard]] Binding lookupSchoolNative(const std::string &folded, const std::string &key) {
+  struct Entry {
+    const char *spelling;
+    NativeId id;
+    int arity;
+    bool inflect;
+  };
+  static constexpr Entry entries[] = {
+    {"е", NativeId::E, 0, false},
+    {"синус", NativeId::Sin, 1, true},
+    {"косинус", NativeId::Cos, 1, true},
+    {"тангенс", NativeId::Tan, 1, true},
+    {"котангенс", NativeId::Cot, 1, true},
+    {"арксинус", NativeId::Asin, 1, true},
+    {"арккосинус", NativeId::Acos, 1, true},
+    {"арктангенс", NativeId::Atan, 1, true},
+    {"арккотангенс", NativeId::Acot, 1, true},
+    {"радіани", NativeId::Radians, 1, true},
+    {"градуси", NativeId::Degrees, 1, true},
+    {"експонента", NativeId::Exp, 1, true},
+    {"натуральний-логарифм", NativeId::Ln, 1, false},
+    {"десятковий-логарифм", NativeId::Log10, 1, false},
+    {"логарифм", NativeId::Log, 2, true},
+    {"корінь", NativeId::Root, 2, true},
+    {"нсд", NativeId::Gcd, 2, false},
+    {"нск", NativeId::Lcm, 2, false},
+    {"факторіал", NativeId::Factorial, 1, true},
+    {"перестановки", NativeId::Permutations, 1, true},
+    {"комбінації", NativeId::Combinations, 2, true},
+    {"розміщення", NativeId::Arrangements, 2, true},
+    {"знак", NativeId::Sign, 1, true},
+    {"гіпотенуза", NativeId::Hypot, 2, true},
+    {"середнє", NativeId::Mean, 1, true},
+    {"відсоток", NativeId::Percent, 2, true},
+  };
+  for (const Entry &entry : entries) {
+    if (folded == entry.spelling) {
+      return Binding{BindingKind::Native, static_cast<std::uint32_t>(entry.id), entry.arity,
+                     entry.spelling};
+    }
+  }
+  for (const Entry &entry : entries) {
+    if (entry.inflect && key == nounKey(entry.spelling)) {
+      return Binding{BindingKind::Native, static_cast<std::uint32_t>(entry.id), entry.arity,
+                     entry.spelling};
+    }
+  }
+  return {};
+}
+
 class Compiler {
 public:
   Compiler(const std::vector<CompiledFunction> *previousFunctions,
@@ -790,6 +840,10 @@ private:
     if (matchesExact("сіяти") || key == nounKey("сіяти")) {
       return Binding{BindingKind::Native, static_cast<std::uint32_t>(NativeId::Seed), 1, "сіяти"};
     }
+    if (const Binding school = lookupSchoolNative(folded, key);
+        school.kind != BindingKind::Missing) {
+      return school;
+    }
     if (matchesExact("підрядок") || key == nounKey("підрядок")) {
       return Binding{BindingKind::Native, static_cast<std::uint32_t>(NativeId::Slice), 3,
                      "підрядок"};
@@ -898,6 +952,27 @@ private:
       {"малими", NativeId::Lower, 1},
       {"починається", NativeId::Starts, 2},
       {"закінчується", NativeId::Ends, 2},
+      {"синус", NativeId::Sin, 1},
+      {"косинус", NativeId::Cos, 1},
+      {"тангенс", NativeId::Tan, 1},
+      {"котангенс", NativeId::Cot, 1},
+      {"арксинус", NativeId::Asin, 1},
+      {"арккосинус", NativeId::Acos, 1},
+      {"арктангенс", NativeId::Atan, 1},
+      {"арккотангенс", NativeId::Acot, 1},
+      {"радіани", NativeId::Radians, 1},
+      {"градуси", NativeId::Degrees, 1},
+      {"експонента", NativeId::Exp, 1},
+      {"логарифм", NativeId::Log, 2},
+      {"корінь", NativeId::Root, 2},
+      {"факторіал", NativeId::Factorial, 1},
+      {"перестановки", NativeId::Permutations, 1},
+      {"комбінації", NativeId::Combinations, 2},
+      {"розміщення", NativeId::Arrangements, 2},
+      {"знак", NativeId::Sign, 1},
+      {"гіпотенуза", NativeId::Hypot, 2},
+      {"середнє", NativeId::Mean, 1},
+      {"відсоток", NativeId::Percent, 2},
     };
     const auto stems = names_.stems(name);
     if (stems.empty()) {
@@ -1431,6 +1506,7 @@ private:
 
   void compileIf(const Stmt &statement) {
     compileExpr(statement.expr.get());
+    expectBool(statement.expr.get());
     const auto ifFalse = emit(Op::JumpIfFalse, 0, 0, statement.line, statement.column);
     emit(Op::Pop, 0, 0, statement.line, statement.column);
     compileBlock(statement.thenBody);
@@ -1444,6 +1520,7 @@ private:
   void compileWhile(const Stmt &statement) {
     const auto start = static_cast<std::uint32_t>(chunk_->code.size());
     compileExpr(statement.expr.get());
+    expectBool(statement.expr.get());
     const auto ifFalse = emit(Op::JumpIfFalse, 0, 0, statement.line, statement.column);
     emit(Op::Pop, 0, 0, statement.line, statement.column);
     loops_.emplace_back();
@@ -1462,22 +1539,37 @@ private:
 
   void compileFor(const Stmt &statement) {
     const bool functionScope = inFunction_;
+    const auto slotOp = [&](bool store) {
+      if (functionScope) {
+        return store ? Op::StoreLocal : Op::LoadLocal;
+      }
+      return store ? Op::StoreGlobal : Op::LoadGlobal;
+    };
     compileExpr(statement.expr.get());
     compileExpr(statement.expr2.get());
+    if (statement.expr3) {
+      compileExpr(statement.expr3.get());
+      const SpanScope span(currentSpan_, statement.expr3->span);
+      emit(Op::RejectZero, 0, 0, statement.expr3->line, statement.expr3->column);
+    } else {
+      emitNumber(1, statement.line, statement.column);
+    }
     const int depth = static_cast<int>(loops_.size());
     const std::uint32_t varSlot =
       declareLoopCounter(statement.name, statement.line, statement.column, depth);
     const std::uint32_t endSlot = declareTemp();
-    emit(functionScope ? Op::StoreLocal : Op::StoreGlobal, endSlot, 0, statement.line,
-         statement.column);
-    emit(functionScope ? Op::StoreLocal : Op::StoreGlobal, varSlot, 0, statement.line,
-         statement.column);
+    const std::uint32_t stepSlot = declareTemp();
+    emit(slotOp(true), stepSlot, 0, statement.line, statement.column);
+    emit(slotOp(true), endSlot, 0, statement.line, statement.column);
+    emit(slotOp(true), varSlot, 0, statement.line, statement.column);
 
     const auto start = static_cast<std::uint32_t>(chunk_->code.size());
-    emit(functionScope ? Op::LoadLocal : Op::LoadGlobal, varSlot, 0, statement.line,
-         statement.column);
-    emit(functionScope ? Op::LoadLocal : Op::LoadGlobal, endSlot, 0, statement.line,
-         statement.column);
+    emit(slotOp(false), varSlot, 0, statement.line, statement.column);
+    emit(slotOp(false), endSlot, 0, statement.line, statement.column);
+    emit(Op::Sub, 0, 0, statement.line, statement.column);
+    emit(slotOp(false), stepSlot, 0, statement.line, statement.column);
+    emit(Op::Mul, 0, 0, statement.line, statement.column);
+    emitNumber(0, statement.line, statement.column);
     emit(Op::Greater, 0, 0, statement.line, statement.column);
     emit(Op::Not, 0, 0, statement.line, statement.column);
     const auto ifFalse = emit(Op::JumpIfFalse, 0, 0, statement.line, statement.column);
@@ -1487,12 +1579,10 @@ private:
     for (const auto jump : loops_.back().continues) {
       patch(jump);
     }
-    emit(functionScope ? Op::LoadLocal : Op::LoadGlobal, varSlot, 0, statement.line,
-         statement.column);
-    emitNumber(1, statement.line, statement.column);
+    emit(slotOp(false), varSlot, 0, statement.line, statement.column);
+    emit(slotOp(false), stepSlot, 0, statement.line, statement.column);
     emit(Op::Add, 0, 0, statement.line, statement.column);
-    emit(functionScope ? Op::StoreLocal : Op::StoreGlobal, varSlot, 0, statement.line,
-         statement.column);
+    emit(slotOp(true), varSlot, 0, statement.line, statement.column);
     emit(Op::Jump, start, 0, statement.line, statement.column);
     patch(ifFalse);
     emit(Op::Pop, 0, 0, statement.line, statement.column);
@@ -1993,10 +2083,16 @@ private:
     }
     const bool random = binding.kind == BindingKind::Native &&
                         binding.index == static_cast<std::uint32_t>(NativeId::Random);
-    if (random ? (argc != 0 && argc != 2) : binding.arity != argc) {
+    const bool round = binding.kind == BindingKind::Native &&
+                       binding.index == static_cast<std::uint32_t>(NativeId::Round);
+    const bool wrongArity = random  ? (argc != 0 && argc != 2)
+                            : round ? (argc != 1 && argc != 2)
+                                    : binding.arity != argc;
+    if (wrongArity) {
       const std::string expected =
-        random ? "0 або 2 аргументи"
-               : std::to_string(binding.arity) + " " + argumentWord(binding.arity);
+        random  ? "0 або 2 аргументи"
+        : round ? "1 або 2 аргументи"
+                : std::to_string(binding.arity) + " " + argumentWord(binding.arity);
       fail(expr.line, expr.column,
            "Дія «" + binding.name + "» очікує " + expected + ", а отримала " +
              std::to_string(argc) + ".");
@@ -2067,6 +2163,15 @@ private:
     if (expr.binary == BinaryOp::GreaterEqual || expr.binary == BinaryOp::LessEqual) {
       emit(Op::Not, 0, 0, expr.line, expr.column);
     }
+  }
+
+  void expectBool(const Expr *expr) {
+    if (expr == nullptr) {
+      emit(Op::ExpectBool, 0, 0, 1, 1);
+      return;
+    }
+    const SpanScope span(currentSpan_, expr->span);
+    emit(Op::ExpectBool, 0, 0, expr->line, expr->column);
   }
 
   void compileAnd(const Expr &expr) {

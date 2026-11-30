@@ -11,6 +11,9 @@ copy_notices() {
   if [ -f /usr/share/doc/zlib1g/copyright ]; then
     cp /usr/share/doc/zlib1g/copyright "$dest/zlib.copyright"
   fi
+  if [ -f /usr/share/doc/libgmp10/copyright ]; then
+    cp /usr/share/doc/libgmp10/copyright "$dest/gmp.copyright"
+  fi
   if [ -f /usr/share/doc/libhunspell-1.7-0/copyright ]; then
     cp /usr/share/doc/libhunspell-1.7-0/copyright "$dest/hunspell.copyright"
   fi

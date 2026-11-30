@@ -5,6 +5,7 @@
 #include "internal/pipeline.hpp"
 #include "internal/unicode.hpp"
 
+#include <algorithm>
 #include <ostream>
 #include <vector>
 
@@ -30,12 +31,20 @@ Session &Session::operator=(Session &&) noexcept = default;
 
 void Session::clearPending() { state_->buffer.clear(); }
 
+bool Engine::dictionaryActive() const { return NameResolver{}.hasDictionary(); }
+
 namespace {
 
 RunResult fromCompile(const CompileResult &compiled) {
   RunResult result;
   result.diagnostics = compiled.diagnostics;
   result.symbols = compiled.symbols;
+  for (const IncludeSite &site : compiled.includeSites) {
+    if (std::find(result.included.begin(), result.included.end(), site.path) ==
+        result.included.end()) {
+      result.included.push_back(site.path);
+    }
+  }
   if (compiled.incomplete) {
     result.status = RunStatus::Incomplete;
   } else if (!compiled.ok) {
@@ -172,6 +181,30 @@ RunResult Engine::run(std::string_view source, std::ostream &output, const std::
   return fromExec(execute(compiled.program, globals, output, input, stop, drawing));
 }
 
+namespace {
+
+[[nodiscard]] bool instructionHasSourceSpan(const Instruction &instruction) {
+  return instruction.line > 0 && (instruction.span.startLine > 0 || instruction.span.endLine > 0);
+}
+
+[[nodiscard]] bool programHasSourceSpans(const CompiledProgram &program) {
+  for (const Instruction &instruction : program.main.code) {
+    if (instructionHasSourceSpan(instruction)) {
+      return true;
+    }
+  }
+  for (const CompiledFunction &function : program.functions) {
+    for (const Instruction &instruction : function.chunk.code) {
+      if (instructionHasSourceSpan(instruction)) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+} // namespace
+
 RunResult Engine::runDebug(std::string_view source, std::ostream &output,
                            const DebugOptions &options, DebugCallback callback,
                            const std::atomic<bool> *stop, std::istream *input,
@@ -183,6 +216,28 @@ RunResult Engine::runDebug(std::string_view source, std::ostream &output,
   }
   std::vector<Value> globals(compiled.program.globalNames.size());
   return fromExec(executeDebug(compiled.program, globals, output, input, stop, options,
+                               std::move(callback), drawing));
+}
+
+RunResult Engine::runDebugBytecode(std::string_view bytes, std::ostream &output,
+                                   const DebugOptions &options, DebugCallback callback,
+                                   const std::atomic<bool> *stop, std::istream *input,
+                                   Drawing *drawing) const {
+  const BytecodeImage image = decodeBytecode(bytes);
+  if (!image.ok) {
+    RunResult result;
+    result.status = RunStatus::Error;
+    result.message = image.message;
+    return result;
+  }
+  if (!programHasSourceSpans(image.program)) {
+    RunResult result;
+    result.status = RunStatus::Error;
+    result.message = "У зібраному файлі немає позицій джерела.";
+    return result;
+  }
+  std::vector<Value> globals(image.program.globalNames.size());
+  return fromExec(executeDebug(image.program, globals, output, input, stop, options,
                                std::move(callback), drawing));
 }
 

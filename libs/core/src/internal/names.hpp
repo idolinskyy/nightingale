@@ -11,6 +11,15 @@ namespace ngl::core {
 [[nodiscard]] std::string lengthKey();
 [[nodiscard]] std::string readKey();
 
+struct DictionaryCandidate {
+  std::string aff;
+  std::string dic;
+};
+
+// Порядок: змінні NIGHTINGALE_HUNSPELL_AFF і NIGHTINGALE_HUNSPELL_DIC,
+// uk_UA поруч із програмою, стандартні каталоги системи, шлях часів збірки.
+[[nodiscard]] std::vector<DictionaryCandidate> ukrainianDictionaryCandidates();
+
 class NameResolver {
 public:
   NameResolver();

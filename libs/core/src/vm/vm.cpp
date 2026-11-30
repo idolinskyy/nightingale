@@ -4,7 +4,11 @@
 
 #include <algorithm>
 #include <charconv>
+#ifdef NGL_USE_GMP
+#include <gmp.h>
+#endif
 #include <cmath>
+#include <cstring>
 #include <ctime>
 #include <fstream>
 #include <iomanip>
@@ -12,6 +16,7 @@
 #include <iterator>
 #include <limits>
 #include <numbers>
+#include <numeric>
 #include <optional>
 #include <random>
 #include <sstream>
@@ -54,6 +59,8 @@ namespace {
     return value.flag ? "так" : "ні";
   case ValueKind::Number:
     return showNumber(value.number);
+  case ValueKind::Whole:
+    return value.text;
   case ValueKind::String:
     return value.text;
   case ValueKind::List: {
@@ -108,8 +115,17 @@ namespace {
   return "порожнє";
 }
 
+#ifdef NGL_USE_GMP
+[[nodiscard]] bool sameInteger(const Value &left, const Value &right);
+#endif
+
 [[nodiscard]] bool sameValue(const Value &left, const Value &right) {
   if (left.kind != right.kind) {
+#ifdef NGL_USE_GMP
+    if (left.kind == ValueKind::Whole || right.kind == ValueKind::Whole) {
+      return sameInteger(left, right);
+    }
+#endif
     return false;
   }
   switch (left.kind) {
@@ -119,6 +135,8 @@ namespace {
     return left.flag == right.flag;
   case ValueKind::Number:
     return left.number == right.number;
+  case ValueKind::Whole:
+    return left.text == right.text;
   case ValueKind::String:
     return left.text == right.text;
   case ValueKind::List: {
@@ -166,6 +184,8 @@ namespace {
     return value.flag;
   case ValueKind::Number:
     return std::isfinite(value.number) && value.number != 0;
+  case ValueKind::Whole:
+    return value.text != "0";
   case ValueKind::String:
     return !value.text.empty();
   case ValueKind::List:
@@ -174,6 +194,633 @@ namespace {
     return value.record && !value.record->names.empty();
   }
   return false;
+}
+
+struct SchoolAnswer {
+  bool known = false;
+  bool ok = false;
+  double number = 0;
+  bool wide = false;
+  std::string digits;
+  std::string error;
+};
+
+[[nodiscard]] SchoolAnswer schoolFail(std::string error) {
+  SchoolAnswer answer;
+  answer.known = true;
+  answer.error = std::move(error);
+  return answer;
+}
+
+[[nodiscard]] SchoolAnswer schoolReady(double number) {
+  if (!std::isfinite(number)) {
+    return schoolFail("Результат не є скінченним числом.");
+  }
+  SchoolAnswer answer;
+  answer.known = true;
+  answer.ok = true;
+  answer.number = number;
+  return answer;
+}
+
+[[nodiscard]] SchoolAnswer schoolWhole(unsigned long long number) {
+#ifdef NGL_USE_GMP
+  if (number >= 1000000000000000ULL) {
+    SchoolAnswer answer;
+    answer.known = true;
+    answer.ok = true;
+    answer.wide = true;
+    answer.digits = std::to_string(number);
+    return answer;
+  }
+#endif
+  return schoolReady(static_cast<double>(number));
+}
+
+#ifdef NGL_USE_GMP
+struct Mpz {
+  mpz_t value;
+  Mpz() { mpz_init(value); }
+  ~Mpz() { mpz_clear(value); }
+  Mpz(const Mpz &) = delete;
+  Mpz &operator=(const Mpz &) = delete;
+};
+
+struct ExactValue {
+  bool ok = false;
+  bool whole = false;
+  double number = 0;
+  std::string digits;
+  std::string error;
+};
+
+constexpr std::size_t kExactDigitCap = 200000;
+constexpr long long kOrdinaryLimit = 9007199254740992LL;
+constexpr long long kPrintedLimit = 1000000000000000LL;
+
+[[nodiscard]] bool parseExact(const Value &value, mpz_t out, std::string &error) {
+  if (value.kind == ValueKind::Whole) {
+    if (mpz_set_str(out, value.text.c_str(), 10) != 0) {
+      error = "Внутрішня помилка виконання.";
+      return false;
+    }
+    return true;
+  }
+  if (value.kind != ValueKind::Number || !std::isfinite(value.number) ||
+      value.number != std::trunc(value.number) || std::abs(value.number) > kOrdinaryLimit) {
+    error = "Очікувалося ціле число.";
+    return false;
+  }
+  mpz_set_si(out, static_cast<long>(value.number));
+  return true;
+}
+
+[[nodiscard]] ExactValue publishExact(mpz_srcptr value) {
+  if (mpz_sizeinbase(value, 10) > kExactDigitCap) {
+    ExactValue result;
+    result.error = "Результат має надто багато цифр.";
+    return result;
+  }
+  if (mpz_fits_slong_p(value)) {
+    const long small = mpz_get_si(value);
+    if (std::llabs(static_cast<long long>(small)) < kPrintedLimit) {
+      ExactValue result;
+      result.ok = true;
+      result.number = static_cast<double>(small);
+      return result;
+    }
+  }
+  ExactValue result;
+  result.ok = true;
+  result.whole = true;
+  const std::size_t count = mpz_sizeinbase(value, 10) + 2;
+  result.digits.assign(count, '\0');
+  mpz_get_str(result.digits.data(), 10, value);
+  result.digits.resize(std::strlen(result.digits.c_str()));
+  return result;
+}
+
+[[nodiscard]] SchoolAnswer fromExact(const ExactValue &value) {
+  if (!value.ok) {
+    return schoolFail(value.error.empty() ? "Результат має надто багато цифр." : value.error);
+  }
+  if (value.whole) {
+    SchoolAnswer answer;
+    answer.known = true;
+    answer.ok = true;
+    answer.wide = true;
+    answer.digits = value.digits;
+    return answer;
+  }
+  return schoolReady(value.number);
+}
+
+[[nodiscard]] bool sameInteger(const Value &left, const Value &right) {
+  const Value &whole = left.kind == ValueKind::Whole ? left : right;
+  const Value &other = left.kind == ValueKind::Whole ? right : left;
+  if (whole.kind != ValueKind::Whole) {
+    return false;
+  }
+  if (other.kind == ValueKind::Whole) {
+    return whole.text == other.text;
+  }
+  if (other.kind != ValueKind::Number || !std::isfinite(other.number) ||
+      other.number != std::trunc(other.number) || std::abs(other.number) > kOrdinaryLimit) {
+    return false;
+  }
+  Mpz wide;
+  Mpz narrow;
+  if (mpz_set_str(wide.value, whole.text.c_str(), 10) != 0) {
+    return false;
+  }
+  mpz_set_si(narrow.value, static_cast<long>(other.number));
+  return mpz_cmp(wide.value, narrow.value) == 0;
+}
+#endif
+
+[[nodiscard]] double tidyAt(double value, double scale) {
+  if (!std::isfinite(value) || !std::isfinite(scale) || scale == 0.0) {
+    return value;
+  }
+  const double scaled = value * scale;
+  if (!std::isfinite(scaled)) {
+    return value;
+  }
+  return std::round(scaled) / scale;
+}
+
+[[nodiscard]] double tidy(double value) { return tidyAt(value, 1e12); }
+
+[[nodiscard]] double tidyDegrees(double value) { return tidyAt(value, 1e8); }
+
+[[nodiscard]] double wrapDegrees(double degrees) {
+  double wrapped = std::fmod(degrees, 360.0);
+  if (wrapped < 0.0) {
+    wrapped += 360.0;
+  }
+  if (wrapped == 360.0) {
+    wrapped = 0.0;
+  }
+  return wrapped;
+}
+
+[[nodiscard]] bool requireReal(const Value &value, double &number, std::string &error) {
+#ifdef NGL_USE_GMP
+  if (value.kind == ValueKind::Whole) {
+    Mpz wide;
+    if (mpz_set_str(wide.value, value.text.c_str(), 10) != 0) {
+      error = "Внутрішня помилка виконання.";
+      return false;
+    }
+    if (mpz_fits_slong_p(wide.value) == 0) {
+      error = "Число завелике для цієї дії.";
+      return false;
+    }
+    const long small = mpz_get_si(wide.value);
+    if (std::llabs(static_cast<long long>(small)) > kOrdinaryLimit) {
+      error = "Число завелике для цієї дії.";
+      return false;
+    }
+    number = static_cast<double>(small);
+    return true;
+  }
+#endif
+  if (value.kind != ValueKind::Number || !std::isfinite(value.number)) {
+    error = "Очікувалося число, а є «" + typeName(value.kind) + "».";
+    return false;
+  }
+  number = value.number;
+  return true;
+}
+
+[[nodiscard]] bool requireWhole(const Value &value, long long &number, const std::string &message,
+                                std::string &error) {
+  double raw = 0;
+  if (!requireReal(value, raw, error)) {
+    return false;
+  }
+  constexpr double limit = 9007199254740992.0;
+  if (raw != std::trunc(raw) || std::abs(raw) > limit) {
+    error = message;
+    return false;
+  }
+  number = static_cast<long long>(raw);
+  return true;
+}
+
+[[nodiscard]] unsigned long long magnitudeOf(long long number) {
+  return static_cast<unsigned long long>(number < 0 ? -number : number);
+}
+
+template <typename Compute>
+[[nodiscard]] SchoolAnswer withReal(const std::vector<Value> &args, Compute compute) {
+  if (args.size() != 1) {
+    return schoolFail("Хибна кількість аргументів математичної дії.");
+  }
+  double number = 0;
+  std::string error;
+  if (!requireReal(args[0], number, error)) {
+    return schoolFail(std::move(error));
+  }
+  return compute(number);
+}
+
+template <typename Compute>
+[[nodiscard]] SchoolAnswer withPair(const std::vector<Value> &args, Compute compute) {
+  if (args.size() != 2) {
+    return schoolFail("Хибна кількість аргументів математичної дії.");
+  }
+  double first = 0;
+  double second = 0;
+  std::string error;
+  if (!requireReal(args[0], first, error) || !requireReal(args[1], second, error)) {
+    return schoolFail(std::move(error));
+  }
+  return compute(first, second);
+}
+
+[[nodiscard]] SchoolAnswer factorialOf(double raw, const char *domain, const char *huge) {
+  constexpr double limit = 9007199254740992.0;
+  if (raw != std::trunc(raw) || std::abs(raw) > limit || raw < 0.0) {
+    return schoolFail(domain);
+  }
+#ifdef NGL_USE_GMP
+  if (raw > 10000.0) {
+    return schoolFail(huge);
+  }
+  Mpz result;
+  mpz_fac_ui(result.value, static_cast<unsigned long>(raw));
+  return fromExact(publishExact(result.value));
+#else
+  (void)huge;
+  if (raw > 18.0) {
+    return schoolFail(domain);
+  }
+  unsigned long long result = 1;
+  const long long number = static_cast<long long>(raw);
+  for (long long step = 2; step <= number; ++step) {
+    result *= static_cast<unsigned long long>(step);
+  }
+  return schoolWhole(result);
+#endif
+}
+
+#ifndef NGL_USE_GMP
+[[nodiscard]] bool countWays(unsigned long long total, unsigned long long pick, bool arrangements,
+                             unsigned long long &out, std::string &error) {
+  if (pick > total) {
+    error = "Друге число не може бути більшим за перше.";
+    return false;
+  }
+  constexpr unsigned long long exactLimit = 1000000000000000ULL;
+  unsigned long long result = 1;
+  if (arrangements) {
+    for (unsigned long long step = 0; step < pick; ++step) {
+      const unsigned long long factor = total - step;
+      if (factor != 0 && result > std::numeric_limits<unsigned long long>::max() / factor) {
+        error = "Результат не вміщується в точне ціле число.";
+        return false;
+      }
+      result *= factor;
+    }
+  } else {
+    const unsigned long long choose = pick > total - pick ? total - pick : pick;
+    for (unsigned long long step = 1; step <= choose; ++step) {
+      unsigned long long numerator = total - choose + step;
+      unsigned long long divisor = step;
+      const unsigned long long first = std::gcd(numerator, divisor);
+      numerator /= first;
+      divisor /= first;
+      const unsigned long long second = std::gcd(result, divisor);
+      result /= second;
+      divisor /= second;
+      if (divisor != 1 ||
+          (numerator != 0 && result > std::numeric_limits<unsigned long long>::max() / numerator)) {
+        error = "Результат не вміщується в точне ціле число.";
+        return false;
+      }
+      result *= numerator;
+    }
+  }
+  if (result >= exactLimit) {
+    error = "Результат не вміщується в точне ціле число.";
+    return false;
+  }
+  out = result;
+  return true;
+}
+#endif
+
+#ifdef NGL_USE_GMP
+[[nodiscard]] SchoolAnswer waysExact(long long total, long long pick, bool arrangements) {
+  if (pick > total) {
+    return schoolFail("Друге число не може бути більшим за перше.");
+  }
+  const long long steps = arrangements ? pick : pick > total - pick ? total - pick : pick;
+  if (steps > 100000) {
+    return schoolFail("Забагато множників для точного обчислення.");
+  }
+  Mpz result;
+  mpz_set_ui(result.value, 1);
+  if (arrangements) {
+    for (long long step = 0; step < pick; ++step) {
+      mpz_mul_ui(result.value, result.value, static_cast<unsigned long>(total - step));
+      if (mpz_sizeinbase(result.value, 10) > kExactDigitCap) {
+        return schoolFail("Результат має надто багато цифр.");
+      }
+    }
+  } else {
+    for (long long step = 1; step <= steps; ++step) {
+      mpz_mul_ui(result.value, result.value, static_cast<unsigned long>(total - steps + step));
+      mpz_divexact_ui(result.value, result.value, static_cast<unsigned long>(step));
+      if (mpz_sizeinbase(result.value, 10) > kExactDigitCap) {
+        return schoolFail("Результат має надто багато цифр.");
+      }
+    }
+  }
+  return fromExact(publishExact(result.value));
+}
+
+[[nodiscard]] SchoolAnswer lcmExact(long long first, long long second) {
+  Mpz left;
+  Mpz right;
+  Mpz result;
+  mpz_set_si(left.value, static_cast<long>(first));
+  mpz_set_si(right.value, static_cast<long>(second));
+  mpz_lcm(result.value, left.value, right.value);
+  return fromExact(publishExact(result.value));
+}
+#endif
+
+[[nodiscard]] SchoolAnswer inverseDegrees(double ratio) {
+  if (std::abs(ratio) > 1.0) {
+    if (std::abs(ratio) - 1.0 > 1e-12) {
+      return {};
+    }
+    ratio = ratio < 0.0 ? -1.0 : 1.0;
+  }
+  return schoolReady(tidy(ratio));
+}
+
+[[nodiscard]] SchoolAnswer schoolMath(std::uint32_t id, const std::vector<Value> &args) {
+  if (id < static_cast<std::uint32_t>(NativeId::E) ||
+      id > static_cast<std::uint32_t>(NativeId::Percent)) {
+    return {};
+  }
+  constexpr const char *arity = "Хибна кількість аргументів математичної дії.";
+  switch (static_cast<NativeId>(id)) {
+  case NativeId::E:
+    if (!args.empty()) {
+      return schoolFail(arity);
+    }
+    return schoolReady(std::numbers::e);
+  case NativeId::Sin:
+  case NativeId::Cos:
+  case NativeId::Tan:
+  case NativeId::Cot:
+    return withReal(args, [id](double degrees) {
+      const double wrapped = wrapDegrees(degrees);
+      if (!std::isfinite(wrapped)) {
+        return schoolFail("Результат не є скінченним числом.");
+      }
+      const double radians = wrapped * std::numbers::pi / 180.0;
+      const double sine = std::sin(radians);
+      const double cosine = std::cos(radians);
+      const auto kind = static_cast<NativeId>(id);
+      if (kind == NativeId::Sin) {
+        return schoolReady(tidy(sine));
+      }
+      if (kind == NativeId::Cos) {
+        return schoolReady(tidy(cosine));
+      }
+      if (kind == NativeId::Tan) {
+        if (std::abs(cosine) <= 1e-12) {
+          return schoolFail("Тангенс не визначений для цього кута.");
+        }
+        return schoolReady(tidy(sine / cosine));
+      }
+      if (std::abs(sine) <= 1e-12) {
+        return schoolFail("Котангенс не визначений для цього кута.");
+      }
+      return schoolReady(tidy(cosine / sine));
+    });
+  case NativeId::Asin:
+    return withReal(args, [](double number) {
+      const SchoolAnswer clipped = inverseDegrees(number);
+      if (!clipped.known) {
+        return schoolFail("Арксинус визначений для чисел від -1 до 1.");
+      }
+      return schoolReady(tidyDegrees(std::asin(clipped.number) * 180.0 / std::numbers::pi));
+    });
+  case NativeId::Acos:
+    return withReal(args, [](double number) {
+      const SchoolAnswer clipped = inverseDegrees(number);
+      if (!clipped.known) {
+        return schoolFail("Арккосинус визначений для чисел від -1 до 1.");
+      }
+      return schoolReady(tidyDegrees(std::acos(clipped.number) * 180.0 / std::numbers::pi));
+    });
+  case NativeId::Atan:
+    return withReal(args, [](double number) {
+      return schoolReady(tidyDegrees(std::atan(number) * 180.0 / std::numbers::pi));
+    });
+  case NativeId::Acot:
+    return withReal(args, [](double number) {
+      if (std::abs(number) <= 1e-12) {
+        return schoolReady(90.0);
+      }
+      double degrees = std::atan(1.0 / number) * 180.0 / std::numbers::pi;
+      if (number < 0.0) {
+        degrees += 180.0;
+      }
+      return schoolReady(tidyDegrees(degrees));
+    });
+  case NativeId::Radians:
+    return withReal(
+      args, [](double degrees) { return schoolReady(tidy(degrees * std::numbers::pi / 180.0)); });
+  case NativeId::Degrees:
+    return withReal(args, [](double radians) {
+      return schoolReady(tidyDegrees(radians * 180.0 / std::numbers::pi));
+    });
+  case NativeId::Exp:
+    return withReal(args, [](double number) { return schoolReady(tidy(std::exp(number))); });
+  case NativeId::Ln:
+    return withReal(args, [](double number) {
+      if (number <= 0.0) {
+        return schoolFail("Натуральний логарифм визначений лише для додатного числа.");
+      }
+      return schoolReady(tidy(std::log(number)));
+    });
+  case NativeId::Log10:
+    return withReal(args, [](double number) {
+      if (number <= 0.0) {
+        return schoolFail("Десятковий логарифм визначений лише для додатного числа.");
+      }
+      return schoolReady(tidy(std::log10(number)));
+    });
+  case NativeId::Log:
+    return withPair(args, [](double value, double base) {
+      if (value <= 0.0) {
+        return schoolFail("Логарифм визначений лише для додатного числа.");
+      }
+      if (base <= 0.0 || base == 1.0) {
+        return schoolFail("Основа логарифма має бути додатною і не дорівнювати 1.");
+      }
+      return schoolReady(tidy(std::log(value) / std::log(base)));
+    });
+  case NativeId::Root: {
+    if (args.size() != 2) {
+      return schoolFail(arity);
+    }
+    double value = 0;
+    long long degree = 0;
+    std::string error;
+    if (!requireReal(args[0], value, error)) {
+      return schoolFail(std::move(error));
+    }
+    if (!requireWhole(args[1], degree, "Степінь кореня має бути цілим додатним числом.", error)) {
+      return schoolFail(std::move(error));
+    }
+    if (degree < 1) {
+      return schoolFail("Степінь кореня має бути цілим додатним числом.");
+    }
+    if (value < 0.0 && degree % 2 == 0) {
+      return schoolFail("Корінь парного степеня визначений лише для невід'ємного числа.");
+    }
+    const double magnitude = std::pow(std::abs(value), 1.0 / static_cast<double>(degree));
+    return schoolReady(tidy(value < 0.0 ? -magnitude : magnitude));
+  }
+  case NativeId::Gcd:
+    if (args.size() != 2) {
+      return schoolFail(arity);
+    }
+    {
+      long long first = 0;
+      long long second = 0;
+      std::string error;
+      if (!requireWhole(args[0], first, "НСД потребує два цілі числа.", error) ||
+          !requireWhole(args[1], second, "НСД потребує два цілі числа.", error)) {
+        return schoolFail(std::move(error));
+      }
+      const unsigned long long left = magnitudeOf(first);
+      const unsigned long long right = magnitudeOf(second);
+      if (left == 0 && right == 0) {
+        return schoolFail("НСД не визначений для пари нулів.");
+      }
+      return schoolWhole(std::gcd(left, right));
+    }
+  case NativeId::Lcm:
+    if (args.size() != 2) {
+      return schoolFail(arity);
+    }
+    {
+      long long first = 0;
+      long long second = 0;
+      std::string error;
+      if (!requireWhole(args[0], first, "НСК потребує два цілі числа.", error) ||
+          !requireWhole(args[1], second, "НСК потребує два цілі числа.", error)) {
+        return schoolFail(std::move(error));
+      }
+      const unsigned long long left = magnitudeOf(first);
+      const unsigned long long right = magnitudeOf(second);
+      if (left == 0 || right == 0) {
+        return schoolFail("НСК не визначене, коли один з аргументів нуль.");
+      }
+#ifdef NGL_USE_GMP
+      return lcmExact(first, second);
+#else
+      const unsigned long long divisor = std::gcd(left, right);
+      const unsigned long long reduced = left / divisor;
+      constexpr unsigned long long exactLimit = 1000000000000000ULL;
+      if (reduced != 0 && right > std::numeric_limits<unsigned long long>::max() / reduced) {
+        return schoolFail("Результат не вміщується в точне ціле число.");
+      }
+      const unsigned long long value = reduced * right;
+      if (value >= exactLimit) {
+        return schoolFail("Результат не вміщується в точне ціле число.");
+      }
+      return schoolWhole(value);
+#endif
+    }
+  case NativeId::Factorial:
+    return withReal(args, [](double number) {
+      return factorialOf(number, "Факторіал визначений для цілого невід'ємного числа.",
+                         "Факторіал цього числа занадто великий для обчислення.");
+    });
+  case NativeId::Permutations:
+    return withReal(args, [](double number) {
+      return factorialOf(number, "Перестановки визначені для цілого невід'ємного числа.",
+                         "Перестановки цього числа занадто великі для обчислення.");
+    });
+  case NativeId::Combinations:
+  case NativeId::Arrangements: {
+    if (args.size() != 2) {
+      return schoolFail(arity);
+    }
+    const bool arrangements = static_cast<NativeId>(id) == NativeId::Arrangements;
+    const char *message = arrangements ? "Розміщення потребують два цілі невід'ємні числа."
+                                       : "Комбінації потребують два цілі невід'ємні числа.";
+    long long first = 0;
+    long long second = 0;
+    std::string error;
+    if (!requireWhole(args[0], first, message, error) ||
+        !requireWhole(args[1], second, message, error)) {
+      return schoolFail(std::move(error));
+    }
+    if (first < 0 || second < 0) {
+      return schoolFail(message);
+    }
+#ifdef NGL_USE_GMP
+    return waysExact(first, second, arrangements);
+#else
+    unsigned long long ways = 0;
+    if (!countWays(static_cast<unsigned long long>(first), static_cast<unsigned long long>(second),
+                   arrangements, ways, error)) {
+      return schoolFail(std::move(error));
+    }
+    return schoolWhole(ways);
+#endif
+  }
+  case NativeId::Sign:
+    return withReal(args, [](double number) {
+      const double sign = number < 0.0 ? -1.0 : number > 0.0 ? 1.0 : 0.0;
+      return schoolReady(sign);
+    });
+  case NativeId::Hypot:
+    return withPair(args, [](double first, double second) {
+      return schoolReady(tidy(std::hypot(first, second)));
+    });
+  case NativeId::Mean: {
+    if (args.size() != 1) {
+      return schoolFail(arity);
+    }
+    if (args[0].kind != ValueKind::List || args[0].list == nullptr) {
+      return schoolFail("Середнє визначене для списку чисел.");
+    }
+    if (args[0].list->empty()) {
+      return schoolFail("Середнє визначене для непорожнього списку чисел.");
+    }
+    double sum = 0;
+    for (const Value &item : *args[0].list) {
+      double number = 0;
+      std::string error;
+      if (!requireReal(item, number, error)) {
+        if (item.kind == ValueKind::Whole) {
+          return schoolFail(std::move(error));
+        }
+        return schoolFail("Середнє визначене для списку чисел.");
+      }
+      sum += number;
+    }
+    return schoolReady(tidy(sum / static_cast<double>(args[0].list->size())));
+  }
+  case NativeId::Percent:
+    return withPair(args, [](double number, double percent) {
+      return schoolReady(tidy(number * percent / 100.0));
+    });
+  default:
+    return schoolFail("Внутрішня помилка виконання.");
+  }
 }
 
 struct Frame {
@@ -416,7 +1063,144 @@ private:
     return false;
   }
 
+#ifdef NGL_USE_GMP
+  void pushPublished(const Instruction &instruction, mpz_srcptr value) {
+    const ExactValue published = publishExact(value);
+    if (!published.ok) {
+      fail(instruction, published.error);
+      return;
+    }
+    Value result;
+    if (published.whole) {
+      result.kind = ValueKind::Whole;
+      result.text = published.digits;
+    } else {
+      result.kind = ValueKind::Number;
+      result.number = published.number;
+    }
+    push(std::move(result));
+  }
+
+  [[nodiscard]] bool readExact(const Instruction &instruction, const Value &value, mpz_t out) {
+    std::string error;
+    if (!parseExact(value, out, error)) {
+      fail(instruction, error);
+      return false;
+    }
+    return true;
+  }
+
+  void exactArithmetic(const Instruction &instruction, const Value &left, const Value &right) {
+    Mpz lhs;
+    Mpz rhs;
+    Mpz result;
+    if (!readExact(instruction, left, lhs.value) || !readExact(instruction, right, rhs.value)) {
+      return;
+    }
+    switch (instruction.op) {
+    case Op::Sub:
+      mpz_sub(result.value, lhs.value, rhs.value);
+      pushPublished(instruction, result.value);
+      return;
+    case Op::Mul:
+      mpz_mul(result.value, lhs.value, rhs.value);
+      pushPublished(instruction, result.value);
+      return;
+    case Op::Rem:
+      if (mpz_sgn(rhs.value) == 0) {
+        fail(instruction, "Остача від ділення на нуль.");
+        return;
+      }
+      mpz_tdiv_r(result.value, lhs.value, rhs.value);
+      pushPublished(instruction, result.value);
+      return;
+    case Op::Div:
+      if (mpz_sgn(rhs.value) == 0) {
+        fail(instruction, "Ділення на нуль.");
+        return;
+      }
+      if (mpz_divisible_p(lhs.value, rhs.value) != 0) {
+        mpz_divexact(result.value, lhs.value, rhs.value);
+        pushPublished(instruction, result.value);
+        return;
+      }
+      if (mpz_fits_slong_p(lhs.value) && mpz_fits_slong_p(rhs.value)) {
+        const long dividend = mpz_get_si(lhs.value);
+        const long divisor = mpz_get_si(rhs.value);
+        if (std::llabs(static_cast<long long>(dividend)) <= kOrdinaryLimit &&
+            std::llabs(static_cast<long long>(divisor)) <= kOrdinaryLimit) {
+          Value quotient;
+          quotient.kind = ValueKind::Number;
+          quotient.number = static_cast<double>(dividend) / static_cast<double>(divisor);
+          if (!std::isfinite(quotient.number)) {
+            fail(instruction, "Результат обчислення не є числом.");
+            return;
+          }
+          push(std::move(quotient));
+          return;
+        }
+      }
+      fail(instruction, "Ця частка не є цілим числом.");
+      return;
+    case Op::Pow:
+      if (mpz_sgn(rhs.value) < 0 || mpz_fits_ulong_p(rhs.value) == 0) {
+        if (mpz_fits_slong_p(lhs.value) && mpz_fits_slong_p(rhs.value)) {
+          const long base = mpz_get_si(lhs.value);
+          const long exponent = mpz_get_si(rhs.value);
+          if (std::llabs(static_cast<long long>(base)) <= kOrdinaryLimit &&
+              std::llabs(static_cast<long long>(exponent)) <= kOrdinaryLimit) {
+            Value power;
+            power.kind = ValueKind::Number;
+            power.number = std::pow(static_cast<double>(base), static_cast<double>(exponent));
+            if (!std::isfinite(power.number)) {
+              fail(instruction, "Результат обчислення не є числом.");
+              return;
+            }
+            push(std::move(power));
+            return;
+          }
+        }
+        fail(instruction, "Степінь цього цілого занадто великий.");
+        return;
+      }
+      if (mpz_get_ui(rhs.value) > 100000UL) {
+        fail(instruction, "Степінь цього цілого занадто великий.");
+        return;
+      }
+      mpz_pow_ui(result.value, lhs.value, mpz_get_ui(rhs.value));
+      pushPublished(instruction, result.value);
+      return;
+    default:
+      fail(instruction, "Внутрішня помилка виконання.");
+      return;
+    }
+  }
+#endif
+
   [[nodiscard]] bool asNumber(const Instruction &instruction, const Value &value, double &number) {
+    if (value.kind == ValueKind::Whole) {
+#ifdef NGL_USE_GMP
+      Mpz wide;
+      if (mpz_set_str(wide.value, value.text.c_str(), 10) != 0) {
+        fail(instruction, "Внутрішня помилка виконання.");
+        return false;
+      }
+      if (mpz_fits_slong_p(wide.value) == 0) {
+        fail(instruction, "Число завелике для цієї дії.");
+        return false;
+      }
+      const long small = mpz_get_si(wide.value);
+      if (std::llabs(static_cast<long long>(small)) > kOrdinaryLimit) {
+        fail(instruction, "Число завелике для цієї дії.");
+        return false;
+      }
+      number = static_cast<double>(small);
+      return true;
+#else
+      fail(instruction, "Внутрішня помилка виконання.");
+      return false;
+#endif
+    }
     if (value.kind != ValueKind::Number || !std::isfinite(value.number)) {
       fail(instruction, "Очікувалося число, а є «" + typeName(value.kind) + "».");
       return false;
@@ -486,6 +1270,18 @@ private:
       break;
     case Op::Neg: {
       Value value = pop(instruction);
+#ifdef NGL_USE_GMP
+      if (value.kind == ValueKind::Whole) {
+        Mpz wide;
+        Mpz negated;
+        if (!readExact(instruction, value, wide.value)) {
+          return;
+        }
+        mpz_neg(negated.value, wide.value);
+        pushPublished(instruction, negated.value);
+        break;
+      }
+#endif
       double number = 0;
       if (!asNumber(instruction, value, number)) {
         return;
@@ -524,6 +1320,21 @@ private:
         frames_.back().ip = instruction.a;
       }
       break;
+    case Op::ExpectBool:
+      if (stack_.empty() || stack_.back().kind != ValueKind::Bool) {
+        fail(instruction, "Очікувалося так або ні.");
+      }
+      return;
+    case Op::RejectZero: {
+      double number = 0;
+      if (stack_.empty() || !asNumber(instruction, stack_.back(), number)) {
+        return;
+      }
+      if (number == 0) {
+        fail(instruction, "Крок циклу не може бути нулем.");
+      }
+      return;
+    }
     case Op::Pop:
       (void)pop(instruction);
       break;
@@ -653,6 +1464,26 @@ private:
     if (result_.status != RunStatus::Ok) {
       return;
     }
+    if (left.kind == ValueKind::String || right.kind == ValueKind::String) {
+      Value result;
+      result.kind = ValueKind::String;
+      result.text = showValue(left) + showValue(right);
+      push(std::move(result));
+      return;
+    }
+#ifdef NGL_USE_GMP
+    if (left.kind == ValueKind::Whole || right.kind == ValueKind::Whole) {
+      Mpz lhs;
+      Mpz rhs;
+      Mpz sum;
+      if (!readExact(instruction, left, lhs.value) || !readExact(instruction, right, rhs.value)) {
+        return;
+      }
+      mpz_add(sum.value, lhs.value, rhs.value);
+      pushPublished(instruction, sum.value);
+      return;
+    }
+#endif
     if (left.kind == ValueKind::Number && right.kind == ValueKind::Number) {
       if (!std::isfinite(left.number) || !std::isfinite(right.number)) {
         fail(instruction, "Очікувалося число.");
@@ -664,13 +1495,6 @@ private:
       push(std::move(result));
       return;
     }
-    if (left.kind == ValueKind::String || right.kind == ValueKind::String) {
-      Value result;
-      result.kind = ValueKind::String;
-      result.text = showValue(left) + showValue(right);
-      push(std::move(result));
-      return;
-    }
     fail(instruction,
          "Не можна додати «" + typeName(left.kind) + "» і «" + typeName(right.kind) + "».");
   }
@@ -678,6 +1502,12 @@ private:
   void arithmetic(const Instruction &instruction) {
     const Value right = pop(instruction);
     const Value left = pop(instruction);
+#ifdef NGL_USE_GMP
+    if (left.kind == ValueKind::Whole || right.kind == ValueKind::Whole) {
+      exactArithmetic(instruction, left, right);
+      return;
+    }
+#endif
     double lhs = 0;
     double rhs = 0;
     if (!asNumber(instruction, left, lhs) || !asNumber(instruction, right, rhs)) {
@@ -729,6 +1559,21 @@ private:
   void compareOrder(const Instruction &instruction) {
     const Value right = pop(instruction);
     const Value left = pop(instruction);
+#ifdef NGL_USE_GMP
+    if (left.kind == ValueKind::Whole || right.kind == ValueKind::Whole) {
+      Mpz lhs;
+      Mpz rhs;
+      if (!readExact(instruction, left, lhs.value) || !readExact(instruction, right, rhs.value)) {
+        return;
+      }
+      const int order = mpz_cmp(lhs.value, rhs.value);
+      Value result;
+      result.kind = ValueKind::Bool;
+      result.flag = instruction.op == Op::Greater ? order > 0 : order < 0;
+      push(std::move(result));
+      return;
+    }
+#endif
     double lhs = 0;
     double rhs = 0;
     if (!asNumber(instruction, left, lhs) || !asNumber(instruction, right, rhs)) {
@@ -1062,7 +1907,11 @@ private:
         instruction.a == static_cast<std::uint32_t>(NativeId::Remainder) ||
         instruction.a == static_cast<std::uint32_t>(NativeId::Sqrt)) {
       const bool remainder = instruction.a == static_cast<std::uint32_t>(NativeId::Remainder);
-      if (args.size() != (remainder ? 2U : 1U)) {
+      const bool round = instruction.a == static_cast<std::uint32_t>(NativeId::Round);
+      const bool wrongCount = remainder ? args.size() != 2U
+                              : round   ? args.size() != 1U && args.size() != 2U
+                                        : args.size() != 1U;
+      if (wrongCount) {
         fail(instruction, "Хибна кількість аргументів математичної дії.");
         return;
       }
@@ -1078,7 +1927,28 @@ private:
       }
       Value result;
       result.kind = ValueKind::Number;
-      if (instruction.a == static_cast<std::uint32_t>(NativeId::Sqrt)) {
+      if (round && args.size() == 2) {
+        long long places = 0;
+        if (!asWhole(instruction, args[1], places, "Кількість знаків має бути цілим числом.")) {
+          return;
+        }
+        if (places < -12 || places > 12) {
+          fail(instruction, "Кількість знаків має бути від -12 до 12.");
+          return;
+        }
+        const double power = std::pow(10.0, static_cast<double>(places < 0 ? -places : places));
+        const double scaled = places >= 0 ? first * power : first / power;
+        if (!std::isfinite(power) || power == 0.0 || !std::isfinite(scaled)) {
+          fail(instruction, "Результат не є скінченним числом.");
+          return;
+        }
+        const double rounded = std::round(scaled);
+        result.number = tidy(places >= 0 ? rounded / power : rounded * power);
+        if (!std::isfinite(result.number)) {
+          fail(instruction, "Результат не є скінченним числом.");
+          return;
+        }
+      } else if (instruction.a == static_cast<std::uint32_t>(NativeId::Sqrt)) {
         if (first < 0) {
           fail(instruction, "Квадратний корінь визначений лише для невід'ємного числа.");
           return;
@@ -1459,6 +2329,23 @@ private:
         }
       }
       push(Value{});
+      return;
+    }
+    const SchoolAnswer school = schoolMath(instruction.a, args);
+    if (school.known) {
+      if (!school.ok) {
+        fail(instruction, school.error);
+        return;
+      }
+      Value result;
+      if (school.wide) {
+        result.kind = ValueKind::Whole;
+        result.text = school.digits;
+      } else {
+        result.kind = ValueKind::Number;
+        result.number = school.number;
+      }
+      push(std::move(result));
       return;
     }
     fail(instruction, "Невідома вбудована дія.");

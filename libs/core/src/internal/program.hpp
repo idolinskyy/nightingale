@@ -64,6 +64,8 @@ enum class Op : std::uint8_t {
   ListFold,
   ListEvery,
   ListSome,
+  ExpectBool,
+  RejectZero,
 };
 
 enum class NativeId : std::uint32_t {
@@ -103,7 +105,33 @@ enum class NativeId : std::uint32_t {
   PenHome,
   PenClear,
   PenWidth,
-  PenCanvas
+  PenCanvas,
+  E,
+  Sin,
+  Cos,
+  Tan,
+  Cot,
+  Asin,
+  Acos,
+  Atan,
+  Acot,
+  Radians,
+  Degrees,
+  Exp,
+  Ln,
+  Log10,
+  Log,
+  Root,
+  Gcd,
+  Lcm,
+  Factorial,
+  Permutations,
+  Combinations,
+  Arrangements,
+  Sign,
+  Hypot,
+  Mean,
+  Percent
 };
 
 struct Instruction {
@@ -183,7 +211,7 @@ struct CompiledProgram {
   std::vector<RecordShape> shapes;
 };
 
-enum class ValueKind { Empty, Bool, Number, String, List, Record };
+enum class ValueKind { Empty, Bool, Number, Whole, String, List, Record };
 
 struct Record;
 
@@ -219,6 +247,7 @@ struct Record {
   case ValueKind::Bool:
     return "логічне";
   case ValueKind::Number:
+  case ValueKind::Whole:
     return "число";
   case ValueKind::String:
     return "текст";

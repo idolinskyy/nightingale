@@ -4,6 +4,7 @@
 #define NIGHTINGALE_CLI_PATH ""
 #endif
 
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <string>
@@ -156,6 +157,59 @@ TEST_CASE("Command checks, formats, and keeps debugger input apart", "[cli]") {
   REQUIRE(debugged.code == 0);
   REQUIRE(debugged.output.find("Олена") != std::string::npos);
   REQUIRE(debugged.output.find("продовжити") == std::string::npos);
+
+  writeFile(program, "нехай x це 7.\nнаписати x.\n");
+  const auto assembled = runCommand({"--зібрати", program.string()}, "");
+  REQUIRE(assembled.code == 0);
+  const auto image = std::filesystem::path(program.string() + "б");
+  const auto imageDebug = runCommand({"--налагоджувати", image.string()}, "крок\nзупинити\n");
+  REQUIRE(imageDebug.code == 1);
+  REQUIRE(imageDebug.output.find("Пауза:") != std::string::npos);
+  REQUIRE(imageDebug.output.find("рядок 2") != std::string::npos);
+  REQUIRE(imageDebug.error.find("не підтримується") == std::string::npos);
+
+  const auto help = runCommand({"--допомога"}, "");
+  REQUIRE(help.code == 0);
+  REQUIRE(help.output.find("гортають історію") != std::string::npos);
+  REQUIRE(help.output.find("точка N") != std::string::npos);
+  REQUIRE(help.output.find("Tab") != std::string::npos);
+
+  const std::string state = root.string();
+  struct StateGuard {
+    explicit StateGuard(const std::string &path) { setenv("XDG_STATE_HOME", path.c_str(), 1); }
+    ~StateGuard() { unsetenv("XDG_STATE_HOME"); }
+    StateGuard(const StateGuard &) = delete;
+    StateGuard &operator=(const StateGuard &) = delete;
+  };
+  const StateGuard stateGuard(state);
+  const auto dialogue = runCommand({}, "допомога\n"
+                                       "якщо так тоді\n"
+                                       "скасувати\n"
+                                       "нехай x це 2.\n"
+                                       "написати x.\n");
+  REQUIRE(dialogue.code == 0);
+  REQUIRE(dialogue.output.find("Незавершений блок") != std::string::npos);
+  REQUIRE(dialogue.output.find("2\n") != std::string::npos);
+  REQUIRE_FALSE(std::filesystem::exists(root / "nightingale" / "dialog"));
+
+  writeFile(program, "нехай x це 7.\nнаписати x.\n");
+  const auto commands = runCommand({"--налагоджувати", program.string()}, "немаєтакої\n"
+                                                                          "допомога\n"
+                                                                          "точка 4\n"
+                                                                          "точки\n"
+                                                                          "прибрати 4\n"
+                                                                          "до 2\n"
+                                                                          "змінні\n"
+                                                                          "продовжити\n");
+  REQUIRE(commands.code == 0);
+  REQUIRE(commands.output.find("Невідома команда") != std::string::npos);
+  REQUIRE(commands.output.find("Порожній рядок повторює") != std::string::npos);
+  REQUIRE(commands.output.find("Точку 4 додано.") != std::string::npos);
+  REQUIRE(commands.output.find("Точки зупину: 4") != std::string::npos);
+  REQUIRE(commands.output.find("Точку 4 прибрано.") != std::string::npos);
+  REQUIRE(commands.output.find("Виконувати до рядка 2.") != std::string::npos);
+  REQUIRE(commands.output.find("рядок 2") != std::string::npos);
+  REQUIRE(commands.output.find("7\n") != std::string::npos);
 
   std::filesystem::remove_all(root);
 }

@@ -65,6 +65,7 @@ struct BytecodeListing {
 class Engine {
 public:
   [[nodiscard]] RunResult check(std::string_view source, std::string_view entryPath = {}) const;
+  [[nodiscard]] bool dictionaryActive() const;
   [[nodiscard]] std::vector<std::string> keywords() const;
   [[nodiscard]] FormatResult format(std::string_view source, IndentStyle indent = {}) const;
 
@@ -81,6 +82,12 @@ public:
                                    const std::atomic<bool> *stop = nullptr,
                                    std::istream *input = nullptr, std::string_view entryPath = {},
                                    Drawing *drawing = nullptr) const;
+
+  [[nodiscard]] RunResult runDebugBytecode(std::string_view bytes, std::ostream &output,
+                                           const DebugOptions &options, DebugCallback callback,
+                                           const std::atomic<bool> *stop = nullptr,
+                                           std::istream *input = nullptr,
+                                           Drawing *drawing = nullptr) const;
 
   [[nodiscard]] RunResult evaluate(std::string_view line, Session &session, std::ostream &output,
                                    const std::atomic<bool> *stop = nullptr,

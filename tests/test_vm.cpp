@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cstdlib>
 #include <ctime>
 #include <filesystem>
 #include <fstream>
@@ -334,6 +335,124 @@ TEST_CASE("Formatter preserves CRLF and operators split by comments", "[vm]") {
   REQUIRE(output == "так\n");
 }
 
+TEST_CASE("Built-in endings still match a name without a dictionary", "[names]") {
+  REQUIRE(ngl::core::nounKey("імені") == ngl::core::nounKey("ім'я"));
+  REQUIRE(ngl::core::nounKey("ширину") == ngl::core::nounKey("шириною"));
+}
+
+TEST_CASE("Dictionary search prefers the environment pair over the build path", "[names]") {
+  const auto directory = std::filesystem::temp_directory_path() / "nightingale-dict-search";
+  std::filesystem::remove_all(directory);
+  std::filesystem::create_directories(directory);
+  const auto aff = directory / "uk_UA.aff";
+  const auto dic = directory / "uk_UA.dic";
+  {
+    std::ofstream output(aff);
+    output << "SET UTF-8\n";
+  }
+  {
+    std::ofstream output(dic);
+    output << "1\nслово\n";
+  }
+  const std::string affPath = aff.string();
+  const std::string dicPath = dic.string();
+  REQUIRE(setenv("NIGHTINGALE_HUNSPELL_AFF", affPath.c_str(), 1) == 0);
+  REQUIRE(setenv("NIGHTINGALE_HUNSPELL_DIC", dicPath.c_str(), 1) == 0);
+  const auto found = ngl::core::ukrainianDictionaryCandidates();
+  unsetenv("NIGHTINGALE_HUNSPELL_AFF");
+  unsetenv("NIGHTINGALE_HUNSPELL_DIC");
+  std::filesystem::remove_all(directory);
+  REQUIRE_FALSE(found.empty());
+  REQUIRE(found.front().aff == affPath);
+  REQUIRE(found.front().dic == dicPath);
+
+  REQUIRE(setenv("NIGHTINGALE_HUNSPELL_AFF", "/tmp/nightingale-missing.aff", 1) == 0);
+  REQUIRE(setenv("NIGHTINGALE_HUNSPELL_DIC", "/tmp/nightingale-missing.dic", 1) == 0);
+  const auto skipped = ngl::core::ukrainianDictionaryCandidates();
+  unsetenv("NIGHTINGALE_HUNSPELL_AFF");
+  unsetenv("NIGHTINGALE_HUNSPELL_DIC");
+  for (const auto &candidate : skipped) {
+    REQUIRE(candidate.aff != "/tmp/nightingale-missing.aff");
+  }
+}
+
+TEST_CASE("Conditions accept only yes and no", "[vm]") {
+  std::string output;
+  auto result = run("якщо 1 тоді\n    написати «є».\nкінець.\n", output);
+  REQUIRE(result.status == ngl::core::RunStatus::Error);
+  REQUIRE(output.empty());
+  REQUIRE(result.diagnostics.front().message.find("Очікувалося так або ні") != std::string::npos);
+  REQUIRE(result.diagnostics.front().line == 1);
+  REQUIRE(result.diagnostics.front().span.startColumn == 6);
+
+  result = run("якщо «» тоді\n    написати «є».\nкінець.\n", output);
+  REQUIRE(result.status == ngl::core::RunStatus::Error);
+  REQUIRE(result.diagnostics.front().message.find("Очікувалося так або ні") != std::string::npos);
+
+  result = run("поки 0\n    написати 1.\nкінець.\n", output);
+  REQUIRE(result.status == ngl::core::RunStatus::Error);
+  REQUIRE(output.empty());
+  REQUIRE(result.diagnostics.front().line == 1);
+
+  result = run("якщо так тоді\n    написати «є».\nкінець.\n", output);
+  REQUIRE(result.status == ngl::core::RunStatus::Ok);
+  REQUIRE(output == "є\n");
+
+  result = run("нехай двері це 1.\nякщо двері і так тоді\n    написати «є».\nкінець.\n", output);
+  REQUIRE(result.status == ngl::core::RunStatus::Ok);
+  REQUIRE(output == "є\n");
+}
+
+TEST_CASE("A for loop takes an optional step", "[vm]") {
+  std::string output;
+  auto result = run("для кожного року від 1 до 10 кроком 2\n    написати року.\nкінець.\n", output);
+  REQUIRE(result.status == ngl::core::RunStatus::Ok);
+  REQUIRE(output == "1\n3\n5\n7\n9\n");
+
+  result = run("для кожного року від 10 до 1 кроком -1\n    написати року.\nкінець.\n", output);
+  REQUIRE(result.status == ngl::core::RunStatus::Ok);
+  REQUIRE(output == "10\n9\n8\n7\n6\n5\n4\n3\n2\n1\n");
+
+  result = run("для кожного року від 1 до 10 кроком -1\n    написати року.\nкінець.\n", output);
+  REQUIRE(result.status == ngl::core::RunStatus::Ok);
+  REQUIRE(output.empty());
+
+  result = run("для кожного року від 1 до 3 кроком 0\n    написати року.\nкінець.\n", output);
+  REQUIRE(result.status == ngl::core::RunStatus::Error);
+  REQUIRE(output.empty());
+  REQUIRE(result.diagnostics.front().message.find("Крок циклу не може бути нулем") !=
+          std::string::npos);
+
+  result = run("дія межа дає\n"
+               "    написати «межа».\n"
+               "    повернути 4.\n"
+               "кінець.\n"
+               "дія крок дає\n"
+               "    написати «крок».\n"
+               "    повернути 2.\n"
+               "кінець.\n"
+               "для кожного року від 1 до межа кроком крок\n"
+               "    написати року.\n"
+               "кінець.\n",
+               output);
+  REQUIRE(result.status == ngl::core::RunStatus::Ok);
+  REQUIRE(output == "межа\nкрок\n1\n3\n");
+
+  result = run("для кожного року від 1 до 5 кроком 2\n"
+               "    якщо року = 3 тоді\n"
+               "        далі.\n"
+               "    кінець.\n"
+               "    написати року.\n"
+               "кінець.\n",
+               output);
+  REQUIRE(result.status == ngl::core::RunStatus::Ok);
+  REQUIRE(output == "1\n5\n");
+
+  result = run("нехай кроком це 4.\nнаписати кроком.\n", output);
+  REQUIRE(result.status == ngl::core::RunStatus::Ok);
+  REQUIRE(output == "4\n");
+}
+
 TEST_CASE("Declaration navigation respects dictionary ambiguity", "[vm]") {
   ngl::core::Engine engine;
   ngl::core::NameResolver resolver;
@@ -496,7 +615,7 @@ TEST_CASE("Dialogue reuses internal loop slots", "[vm]") {
     REQUIRE(compiled.ok);
     names = compiled.program.globalNames;
   }
-  REQUIRE(names.size() == 2);
+  REQUIRE(names.size() == 3);
 
   ngl::core::Engine engine;
   ngl::core::Session session;
@@ -1750,6 +1869,63 @@ TEST_CASE("Include stitches files from the including directory", "[vm]") {
   std::filesystem::remove_all(root);
 }
 
+TEST_CASE("Debug runs a compiled image that keeps source positions", "[vm]") {
+  ngl::core::Engine engine;
+  const auto built = engine.buildBytecode("нехай x це 1.\nнаписати x.\n");
+  REQUIRE(built.status == ngl::core::RunStatus::Ok);
+  std::ostringstream output;
+  int pauses = 0;
+  ngl::core::DebugOptions options;
+  options.stopOnStart = true;
+  const auto stepped = engine.runDebugBytecode(built.bytes, output, options,
+                                               [&](const ngl::core::DebugSnapshot &snapshot) {
+                                                 ++pauses;
+                                                 if (pauses == 1) {
+                                                   REQUIRE(snapshot.line == 1);
+                                                   return ngl::core::DebugCommand::StepSentence;
+                                                 }
+                                                 REQUIRE(snapshot.line == 2);
+                                                 return ngl::core::DebugCommand::Stop;
+                                               });
+  REQUIRE(stepped.status == ngl::core::RunStatus::Stopped);
+  REQUIRE(pauses == 2);
+  REQUIRE(output.str().empty());
+
+  const auto continued =
+    engine.runDebugBytecode(built.bytes, output, options, [](const ngl::core::DebugSnapshot &) {
+      return ngl::core::DebugCommand::Continue;
+    });
+  REQUIRE(continued.status == ngl::core::RunStatus::Ok);
+  REQUIRE(output.str() == "1\n");
+
+  auto image = ngl::core::decodeBytecode(built.bytes);
+  REQUIRE(image.ok);
+  const auto clear = [](ngl::core::Instruction &instruction) {
+    instruction.line = 0;
+    instruction.column = 0;
+    instruction.span = {0, 0, 0, 0};
+  };
+  for (ngl::core::Instruction &instruction : image.program.main.code) {
+    clear(instruction);
+  }
+  for (ngl::core::CompiledFunction &function : image.program.functions) {
+    for (ngl::core::Instruction &instruction : function.chunk.code) {
+      clear(instruction);
+    }
+  }
+  const std::string bare = ngl::core::encodeBytecode(image.program);
+  int barePauses = 0;
+  const auto refused =
+    engine.runDebugBytecode(bare, output, options, [&](const ngl::core::DebugSnapshot &) {
+      ++barePauses;
+      return ngl::core::DebugCommand::Stop;
+    });
+  REQUIRE(refused.status == ngl::core::RunStatus::Error);
+  REQUIRE(refused.message.find("немає позицій") != std::string::npos);
+  REQUIRE(barePauses == 0);
+  REQUIRE(output.str() == "1\n");
+}
+
 TEST_CASE("Bytecode file round-trips and rejects a foreign version", "[vm]") {
   const std::string source = "нехай точка це запис з x 1 та y 2.\n"
                              "дія площа з шириною та висотою дає\n"
@@ -1901,8 +2077,179 @@ TEST_CASE("List element assignment and square root") {
   std::ostringstream retired;
   const auto oldName = engine.run("написати корінь з 9.", retired);
   REQUIRE(oldName.status == ngl::core::RunStatus::Error);
-  REQUIRE(oldName.diagnostics.front().message.find("Невідоме") != std::string::npos);
+  REQUIRE(oldName.diagnostics.front().message.find("аргумент") != std::string::npos);
 }
+
+TEST_CASE("School mathematics", "[vm]") {
+  ngl::core::Engine engine;
+  std::ostringstream stream;
+  const char *source = R"(написати синус 30.
+написати косинус 60.
+написати тангенс 45.
+написати котангенс 45.
+написати косинус 90.
+написати арксинус 0.5.
+написати арккосинус 0.5.
+написати арктангенс 1.
+написати арккотангенс 0.
+написати арккотангенс -1.
+написати градуси пі.
+написати градуси (радіани 180).
+написати натуральний-логарифм е.
+написати експонента 0.
+написати десятковий-логарифм 100.
+написати логарифм з 8 та 2.
+написати корінь з 8 та 3.
+написати корінь з -8 та 3.
+написати корінь з 9 та 2.
+написати нсд з -12 та 18.
+написати нсд з 0 та 15.
+написати нск з 4 та 6.
+написати факторіал 0.
+написати факторіал 5.
+написати перестановки 4.
+написати комбінації з 5, 2.
+написати розміщення з 5 та 2.
+написати знак 0.
+написати знак 4.
+написати знак -2.
+написати гіпотенуза з 5 та 12.
+написати середнє з список з 1, 2 та 3.
+написати відсоток з 80 та 20.
+написати округлити з 1.239 та 2.
+написати округлити з 123 та -1.
+написати синуса з 30.
+написати синус 30 + косинус 60.
+якщо е > 2.7 і е < 2.8 тоді
+    написати «сталі».
+кінець.
+)";
+  const auto result = engine.run(source, stream);
+  if (result.status != ngl::core::RunStatus::Ok) {
+    for (const auto &diagnostic : result.diagnostics) {
+      INFO(ngl::core::formatDiagnostic(diagnostic));
+    }
+  }
+  REQUIRE(result.status == ngl::core::RunStatus::Ok);
+  REQUIRE(stream.str() == "0.5\n"
+                          "0.5\n"
+                          "1\n"
+                          "1\n"
+                          "0\n"
+                          "30\n"
+                          "60\n"
+                          "45\n"
+                          "90\n"
+                          "135\n"
+                          "180\n"
+                          "180\n"
+                          "1\n"
+                          "1\n"
+                          "2\n"
+                          "3\n"
+                          "2\n"
+                          "-2\n"
+                          "3\n"
+                          "6\n"
+                          "15\n"
+                          "12\n"
+                          "1\n"
+                          "120\n"
+                          "24\n"
+                          "10\n"
+                          "20\n"
+                          "0\n"
+                          "1\n"
+                          "-1\n"
+                          "13\n"
+                          "2\n"
+                          "16\n"
+                          "1.24\n"
+                          "120\n"
+                          "0.5\n"
+                          "1\n"
+                          "сталі\n");
+
+  std::ostringstream listing;
+  REQUIRE(engine.disassemble("написати синус 30.", listing).status == ngl::core::RunStatus::Ok);
+  REQUIRE(listing.str().find("синус") != std::string::npos);
+
+  const auto failed = [&](const char *program) {
+    std::ostringstream discarded;
+    return engine.run(program, discarded);
+  };
+  const auto tangent = failed("написати тангенс 90.");
+  REQUIRE(tangent.status == ngl::core::RunStatus::Error);
+  REQUIRE(tangent.diagnostics.front().message.find("Тангенс") != std::string::npos);
+  const auto cotangent = failed("написати котангенс 180.");
+  REQUIRE(cotangent.diagnostics.front().message.find("Котангенс") != std::string::npos);
+  const auto arc = failed("написати арксинус 2.");
+  REQUIRE(arc.diagnostics.front().message.find("Арксинус") != std::string::npos);
+  const auto logarithm = failed("написати логарифм з 8 та 1.");
+  REQUIRE(logarithm.diagnostics.front().message.find("Основа") != std::string::npos);
+  const auto evenRoot = failed("написати корінь з -4 та 2.");
+  REQUIRE(evenRoot.diagnostics.front().message.find("парного") != std::string::npos);
+  const auto factorial = failed("написати факторіал -1.");
+  REQUIRE(factorial.diagnostics.front().message.find("невід") != std::string::npos);
+#ifdef NGL_USE_GMP
+  const auto huge = failed("написати факторіал 10001.");
+  REQUIRE(huge.diagnostics.front().message.find("занадто") != std::string::npos);
+#endif
+  const auto zeroGcd = failed("написати нсд з 0 та 0.");
+  REQUIRE(zeroGcd.diagnostics.front().message.find("нул") != std::string::npos);
+  const auto zeroLcm = failed("написати нск з 0 та 4.");
+  REQUIRE(zeroLcm.diagnostics.front().message.find("нул") != std::string::npos);
+  const auto choose = failed("написати комбінації з 3 та 5.");
+  REQUIRE(choose.diagnostics.front().message.find("більш") != std::string::npos);
+  const auto average = failed("написати середнє з список.");
+  REQUIRE(average.status == ngl::core::RunStatus::Error);
+  REQUIRE(average.diagnostics.front().message.find("непорожн") != std::string::npos);
+  std::ostringstream own;
+  const auto shadow =
+    engine.run("дія синус з кута дає\nповернути кута.\nкінець.\nнаписати синус 30.\n", own);
+  REQUIRE(shadow.status == ngl::core::RunStatus::Ok);
+  REQUIRE(own.str() == "30\n");
+}
+
+#ifdef NGL_USE_GMP
+TEST_CASE("Exact integers beyond ordinary range", "[vm]") {
+  ngl::core::Engine engine;
+  const auto printed = [&](const char *source) {
+    std::ostringstream stream;
+    const auto result = engine.run(source, stream);
+    INFO(stream.str());
+    REQUIRE(result.status == ngl::core::RunStatus::Ok);
+    return stream.str();
+  };
+  REQUIRE(printed("написати факторіал 20.") == "2432902008176640000\n");
+  REQUIRE(printed("написати факторіал 20 + 1.") == "2432902008176640001\n");
+  REQUIRE(printed("написати факторіал 25.") == "15511210043330985984000000\n");
+  REQUIRE(printed("написати перестановки 20.") == "2432902008176640000\n");
+  REQUIRE(printed("написати факторіал 20 / 10.") == "243290200817664000\n");
+  REQUIRE(printed("написати комбінації з 100 та 20.") == "535983370403809682970\n");
+  REQUIRE(printed("написати нск з 1000000000000000 та 1000000000000001.") ==
+          "1000000000000001000000000000000\n");
+  REQUIRE(printed("якщо факторіал 21 > факторіал 20 тоді\n"
+                  "    написати «більше».\n"
+                  "кінець.\n") == "більше\n");
+  REQUIRE(printed("написати (нск з 1000000000000000 та 1) = 1000000000000000.") == "так\n");
+  REQUIRE_FALSE(printed("написати модуль (нск з 1000000000000000 та 1).").empty());
+  REQUIRE_FALSE(printed("написати середнє з список з (нск з 1000000000000000 та 1).").empty());
+  const auto failed = [&](const char *program) {
+    std::ostringstream discarded;
+    return engine.run(program, discarded);
+  };
+  const auto fraction = failed("написати факторіал 20 / 23.");
+  REQUIRE(fraction.status == ngl::core::RunStatus::Error);
+  REQUIRE(fraction.diagnostics.front().message.find("цілим") != std::string::npos);
+  const auto mixed = failed("написати факторіал 20 + 0.5.");
+  REQUIRE(mixed.diagnostics.front().message.find("ціле") != std::string::npos);
+  const auto sine = failed("написати синус (факторіал 20).");
+  REQUIRE(sine.diagnostics.front().message.find("завелике") != std::string::npos);
+  const auto mean = failed("написати середнє з список з (факторіал 20).");
+  REQUIRE(mean.diagnostics.front().message.find("завелике") != std::string::npos);
+}
+#endif
 
 TEST_CASE("Named action arguments and extra math") {
   ngl::core::Engine engine;

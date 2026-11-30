@@ -26,7 +26,10 @@
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QFont>
+#include <QFrame>
 #include <QFutureWatcher>
+#include <QGridLayout>
+#include <QHBoxLayout>
 #include <QInputDialog>
 #include <QKeyEvent>
 #include <QKeySequence>
@@ -41,6 +44,8 @@
 #include <QPalette>
 #include <QPlainTextEdit>
 #include <QPushButton>
+#include <QScrollArea>
+#include <QSizePolicy>
 #include <QSplitter>
 #include <QSplitterHandle>
 #include <QStackedWidget>
@@ -52,6 +57,7 @@
 #include <QToolBar>
 #include <QTreeWidget>
 #include <QVBoxLayout>
+#include <QtConcurrent/QtConcurrentRun>
 
 #include <atomic>
 #include <condition_variable>
@@ -83,6 +89,31 @@ struct SharedRun {
   std::unique_ptr<std::istream> inputStream;
   ngl::core::Drawing drawing;
 };
+
+[[nodiscard]] int sourceLineInListing(const QString &row) {
+  const QString marker = QStringLiteral("; рядок ");
+  const int at = row.indexOf(marker);
+  if (at < 0) {
+    return 0;
+  }
+  bool ok = false;
+  const int line = row.mid(at + marker.size()).section(QLatin1Char(','), 0, 0).trimmed().toInt(&ok);
+  return ok ? line : 0;
+}
+
+[[nodiscard]] int listingRowForSourceLine(const QString &listing, int sourceLine) {
+  if (sourceLine <= 0) {
+    return 0;
+  }
+  const QString needle = QStringLiteral("; рядок %1,").arg(sourceLine);
+  const QStringList rows = listing.split(QLatin1Char('\n'));
+  for (int index = 0; index < rows.size(); ++index) {
+    if (rows[index].contains(needle)) {
+      return index + 1;
+    }
+  }
+  return 0;
+}
 
 class DrawingView : public QWidget {
 public:
@@ -419,8 +450,14 @@ public:
     assignIcon(contextHelpAction, "book-open");
     auto *contentsAction = helpMenu->addAction(QStringLiteral("Зміст довідки"));
     assignIcon(contentsAction, "book-open");
+    helpMenu->addSeparator();
+    auto *aboutAction = helpMenu->addAction(QStringLiteral("Про програму…"));
+    auto *aboutQtAction = helpMenu->addAction(QStringLiteral("Про Qt…"));
     connect(contextHelpAction, &QAction::triggered, this, [this] { showContextHelp(); });
     connect(contentsAction, &QAction::triggered, this, [this] { help_->showTopic(QString()); });
+    connect(aboutAction, &QAction::triggered, this, [this] { showAbout(); });
+    connect(aboutQtAction, &QAction::triggered, this,
+            [this] { QMessageBox::aboutQt(this, QStringLiteral("Про Qt")); });
 
     auto *toolbar = addToolBar(QStringLiteral("Дії"));
     toolbar->setToolButtonStyle(Qt::ToolButtonIconOnly);
@@ -466,7 +503,20 @@ public:
 
     cursorLabel_ = new QLabel(QStringLiteral("Рядок 1, стовпець 1"), this);
     statusLabel_ = new QLabel(QStringLiteral("Готово"), this);
+    formsLabel_ = new QLabel(QStringLiteral("відмінки: …"), this);
     statusBar()->addWidget(cursorLabel_, 1);
+    statusBar()->addPermanentWidget(formsLabel_);
+    auto *dictionaryWatcher = new QFutureWatcher<bool>(this);
+    connect(dictionaryWatcher, &QFutureWatcher<bool>::finished, this, [this, dictionaryWatcher] {
+      const bool active = dictionaryWatcher->result();
+      dictionaryWatcher->deleteLater();
+      if (formsLabel_ != nullptr) {
+        formsLabel_->setText(active ? QStringLiteral("відмінки: словник")
+                                    : QStringLiteral("відмінки: закінчення"));
+      }
+    });
+    dictionaryWatcher->setFuture(
+      QtConcurrent::run([] { return ngl::core::Engine{}.dictionaryActive(); }));
     statusBar()->addPermanentWidget(statusLabel_);
 
     timer_ = new QTimer(this);
@@ -563,10 +613,7 @@ public:
     updateCursor();
   }
 
-  ~IdeWindow() override {
-    wakeExecution();
-    joinWorker();
-  }
+  ~IdeWindow() override { joinWorker(); }
 
 protected:
   bool eventFilter(QObject *watched, QEvent *event) override {
@@ -622,7 +669,6 @@ protected:
       }
     }
     saveSession();
-    wakeExecution();
     joinWorker();
     QMainWindow::closeEvent(event);
   }
@@ -885,7 +931,7 @@ private:
     const bool bytecode = page_ != nullptr && page_->bytecode;
     runAction_->setEnabled(!running);
     assembleAction_->setEnabled(!running && !bytecode);
-    debugRunAction_->setEnabled(!running && !bytecode);
+    debugRunAction_->setEnabled(!running);
     stopAction_->setEnabled(running);
     const bool stepping = running && debugging;
     debugContinueAction_->setEnabled(stepping);
@@ -1145,13 +1191,16 @@ private:
     if (tab == nullptr) {
       return;
     }
-    if (running_ && tab == runPage_) {
+    if (tab == runPage_ && executionBusy()) {
       statusLabel_->setText(QStringLiteral("Спочатку зупиніть виконання"));
       return;
     }
     editors_->setCurrentIndex(index);
     if (!confirmDiscard()) {
       return;
+    }
+    if (tab == runPage_) {
+      runPage_ = nullptr;
     }
     editors_->removeTab(index);
     tab->deleteLater();
@@ -1174,60 +1223,178 @@ private:
     retitle(tab);
   }
 
+  void showAbout() {
+    const QString version = QStringLiteral(NIGHTINGALE_VERSION);
+    const QString text =
+      QStringLiteral("<h3>Соловей %1</h3>"
+                     "<p>Мова українських речень, редактор і команда для запуску програм.</p>"
+                     "<p>Версія програми: <b>%1</b></p>"
+                     "<p>© 2026 Ihor Dolinskyi<br>"
+                     "Ліцензія: GNU GPL версії 3 або пізнішої.<br>"
+                     "Подробиці про сторонні компоненти — у файлі NOTICE.</p>")
+        .arg(version);
+    QMessageBox::about(this, QStringLiteral("Про програму"), text);
+  }
+
   QWidget *buildWelcome() {
-    auto *panel = new QWidget;
-    auto *layout = new QVBoxLayout(panel);
-    layout->setContentsMargins(48, 36, 48, 36);
-    layout->setSpacing(12);
-    auto *title = new QLabel(QStringLiteral("Соловей"), panel);
+    auto *page = new QWidget;
+    page->setObjectName(QStringLiteral("welcomePage"));
+    page->setAutoFillBackground(true);
+    page->setBackgroundRole(QPalette::Base);
+    page->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Ignored);
+    auto *pageLayout = new QVBoxLayout(page);
+    pageLayout->setContentsMargins(0, 0, 0, 0);
+    pageLayout->setSpacing(0);
+
+    auto *scroll = new QScrollArea(page);
+    scroll->setObjectName(QStringLiteral("welcomeScroll"));
+    scroll->setWidgetResizable(true);
+    scroll->setFrameShape(QFrame::NoFrame);
+    scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    scroll->setAutoFillBackground(true);
+    scroll->setBackgroundRole(QPalette::Base);
+    scroll->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Ignored);
+    scroll->viewport()->setAutoFillBackground(true);
+    scroll->viewport()->setBackgroundRole(QPalette::Base);
+
+    auto *host = new QWidget;
+    host->setAutoFillBackground(true);
+    host->setBackgroundRole(QPalette::Base);
+    auto *hostLayout = new QHBoxLayout(host);
+    hostLayout->setContentsMargins(32, 28, 32, 32);
+    hostLayout->setSpacing(0);
+
+    auto *column = new QWidget(host);
+    column->setObjectName(QStringLiteral("welcomeColumn"));
+    column->setMinimumWidth(320);
+    column->setMaximumWidth(680);
+    column->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Minimum);
+    auto *layout = new QVBoxLayout(column);
+    layout->setContentsMargins(0, 0, 0, 0);
+    layout->setSpacing(0);
+
+    auto *title = new QLabel(QStringLiteral("Соловей"), column);
     QFont heading = title->font();
-    heading.setPointSize(heading.pointSize() + 10);
+    heading.setPointSize(heading.pointSize() + 8);
     heading.setBold(true);
     title->setFont(heading);
+    title->setAlignment(Qt::AlignLeft | Qt::AlignVCenter);
     auto *hint =
-      new QLabel(QStringLiteral("Новий файл, нещодавній текст або один із прикладів."), panel);
+      new QLabel(QStringLiteral("Мова, у якій програма складається з українських речень."), column);
     hint->setWordWrap(true);
+    hint->setAlignment(Qt::AlignLeft | Qt::AlignTop);
+    hint->setForegroundRole(QPalette::PlaceholderText);
     layout->addWidget(title);
+    layout->addSpacing(8);
     layout->addWidget(hint);
-    auto *create = new QPushButton(QStringLiteral("Новий файл"), panel);
-    layout->addWidget(create, 0, Qt::AlignLeft);
+    layout->addSpacing(20);
+
+    const auto actionButton = [column](const QString &text) {
+      auto *button = new QPushButton(text, column);
+      button->setMinimumHeight(34);
+      button->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+      return button;
+    };
+    auto *actions = new QHBoxLayout;
+    actions->setContentsMargins(0, 0, 0, 0);
+    actions->setSpacing(8);
+    auto *create = actionButton(QStringLiteral("Новий файл"));
+    auto *open = actionButton(QStringLiteral("Відкрити"));
+    auto *folder = actionButton(QStringLiteral("Відкрити теку"));
+    actions->addWidget(create);
+    actions->addWidget(open);
+    actions->addWidget(folder);
+    layout->addLayout(actions);
     connect(create, &QPushButton::clicked, this, [this] { newFile(); });
+    connect(open, &QPushButton::clicked, this, [this] { openFile(); });
+    connect(folder, &QPushButton::clicked, this, [this] { openFolder(); });
+
+    const auto sectionLabel = [](QWidget *parent, const QString &text) {
+      auto *label = new QLabel(text, parent);
+      QFont font = label->font();
+      font.setBold(true);
+      label->setFont(font);
+      label->setAlignment(Qt::AlignLeft | Qt::AlignVCenter);
+      label->setForegroundRole(QPalette::PlaceholderText);
+      return label;
+    };
+    const auto buttonColumn = [this, &actionButton, &sectionLabel](
+                                QWidget *parent, const QString &titleText,
+                                const QList<QPair<QString, QString>> &rows, const auto &activate) {
+      auto *panel = new QWidget(parent);
+      auto *panelLayout = new QVBoxLayout(panel);
+      panelLayout->setContentsMargins(0, 0, 0, 0);
+      panelLayout->setSpacing(8);
+      panelLayout->addWidget(sectionLabel(panel, titleText));
+      for (const auto &row : rows) {
+        auto *button = actionButton(row.first);
+        button->setToolTip(row.second);
+        panelLayout->addWidget(button);
+        activate(button, row.second);
+      }
+      panelLayout->addStretch(1);
+      return panel;
+    };
+
     QSettings settings(QStringLiteral("Nightingale"), QStringLiteral("Nightingale"));
-    int recentShown = 0;
+    QList<QPair<QString, QString>> recentRows;
     for (const QString &path : loadRecentFiles(settings)) {
-      if (recentShown == 5 || !QFileInfo::exists(path)) {
+      if (recentRows.size() == 8 || !QFileInfo::exists(path)) {
         continue;
       }
-      auto *button = new QPushButton(QFileInfo(path).fileName(), panel);
-      button->setToolTip(path);
-      layout->addWidget(button, 0, Qt::AlignLeft);
-      connect(button, &QPushButton::clicked, this, [this, path] { openPath(path); });
-      ++recentShown;
+      recentRows.append({QFileInfo(path).fileName(), path});
     }
-    int examplesShown = 0;
+    QList<QPair<QString, QString>> exampleRows;
     for (const LibraryExample &example : kLibraryExamples) {
-      if (examplesShown == 4) {
-        break;
-      }
-      auto *button = new QPushButton(QString::fromUtf8(example.title), panel);
-      layout->addWidget(button, 0, Qt::AlignLeft);
-      connect(button, &QPushButton::clicked, this,
-              [this, example] { showLibraryExample(example); });
-      ++examplesShown;
+      exampleRows.append({QString::fromUtf8(example.title), QString::fromUtf8(example.file)});
     }
-    layout->addStretch(1);
-    return panel;
+
+    layout->addSpacing(28);
+    auto *sections = new QHBoxLayout;
+    sections->setContentsMargins(0, 0, 0, 0);
+    sections->setSpacing(24);
+    if (!recentRows.isEmpty()) {
+      sections->addWidget(buttonColumn(column, QStringLiteral("Нещодавні"), recentRows,
+                                       [this](QPushButton *button, const QString &path) {
+                                         connect(button, &QPushButton::clicked, this,
+                                                 [this, path] { openPath(path); });
+                                       }));
+    }
+    sections->addWidget(buttonColumn(column, QStringLiteral("Приклади"), exampleRows,
+                                     [this](QPushButton *button, const QString &file) {
+                                       connect(button, &QPushButton::clicked, this, [this, file] {
+                                         for (const LibraryExample &example : kLibraryExamples) {
+                                           if (QString::fromUtf8(example.file) == file) {
+                                             showLibraryExample(example);
+                                             return;
+                                           }
+                                         }
+                                       });
+                                     }));
+    layout->addLayout(sections);
+
+    hostLayout->addStretch(1);
+    hostLayout->addWidget(column, 4, Qt::AlignTop);
+    hostLayout->addStretch(1);
+    scroll->setWidget(host);
+    scroll->viewport()->setAutoFillBackground(true);
+    scroll->viewport()->setBackgroundRole(QPalette::Base);
+    pageLayout->addWidget(scroll);
+    return page;
   }
 
   void showWelcome(EditorPage *tab) {
     if (tab == nullptr || tab->stack == nullptr) {
       return;
     }
-    if (tab->welcome == nullptr) {
-      tab->welcome = buildWelcome();
-      tab->stack->addWidget(tab->welcome);
+    auto *fresh = buildWelcome();
+    tab->stack->addWidget(fresh);
+    tab->stack->setCurrentWidget(fresh);
+    if (tab->welcome != nullptr) {
+      tab->stack->removeWidget(tab->welcome);
+      tab->welcome->deleteLater();
     }
-    tab->stack->setCurrentWidget(tab->welcome);
+    tab->welcome = fresh;
     retitle(tab);
   }
 
@@ -1434,8 +1601,7 @@ private:
     markClean(tab);
     editors_->setCurrentWidget(tab);
     refreshProjectFiles(libraryDirectory_);
-    setExecutionUi(false, false);
-    if (statusLabel_ != nullptr) {
+    if (!running_ && statusLabel_ != nullptr) {
       statusLabel_->setText(QStringLiteral("Приклад «%1»").arg(tab->exampleTitle));
     }
   }
@@ -1616,8 +1782,7 @@ private:
     editors_->setCurrentWidget(tab);
     rememberPath(path);
     refreshProjectFiles(QFileInfo(path).absolutePath());
-    setExecutionUi(false, false);
-    if (tab->bytecode) {
+    if (!running_ && tab->bytecode) {
       showDiagnostics({});
       statusLabel_->setText(QStringLiteral("Байткод"));
     }
@@ -1679,6 +1844,9 @@ private:
         stored.remove(QStringLiteral("editor/recentFiles"));
         QTimer::singleShot(0, this, [this] { updateRecentMenu(); });
       });
+    }
+    if (page_ != nullptr && showingWelcome(page_)) {
+      showWelcome(page_);
     }
   }
 
@@ -1930,10 +2098,6 @@ private:
       statusLabel_->setText(QStringLiteral("Спочатку відкрийте файл або створіть новий."));
       return;
     }
-    if (page_->bytecode) {
-      statusLabel_->setText(QStringLiteral("Зібраний файл запускається без налагодження"));
-      return;
-    }
     runPage_ = page_;
     page_->checker->invalidate();
     runningRevision_ = page_->checker->revision();
@@ -1957,40 +2121,82 @@ private:
 
     const std::string source = page_->editor->toPlainText().toStdString();
     const std::string entry = entryPath();
+    const bool bytecode = page_->bytecode;
+    const std::string bytes = page_->bytes;
     armLiveInput(input_->toPlainText().toStdString());
     ngl::core::DebugOptions options;
-    for (const int line : page_->editor->breakpoints()) {
-      options.breakpoints.push_back(line);
+    if (bytecode) {
+      const QStringList rows = page_->editor->toPlainText().split(QLatin1Char('\n'));
+      for (const int line : page_->editor->breakpoints()) {
+        if (line >= 1 && line <= rows.size()) {
+          const int sourceLine = sourceLineInListing(rows.at(line - 1));
+          if (sourceLine > 0) {
+            options.breakpoints.push_back(sourceLine);
+          }
+        }
+      }
+    } else {
+      for (const int line : page_->editor->breakpoints()) {
+        options.breakpoints.push_back(line);
+      }
     }
     options.stopOnStart = options.breakpoints.empty();
     auto shared = shared_;
     timer_->start();
-    worker_ = std::thread([shared, source, options, entry, this] {
+    worker_ = std::thread([shared, source, options, entry, bytecode, bytes, this] {
       SharedBuf buffer(shared);
       std::ostream stream(&buffer);
       ngl::core::Engine engine;
-      const auto result = engine.runDebug(
-        source, stream, options,
-        [shared, this](const ngl::core::DebugSnapshot &snapshot) {
-          {
-            std::unique_lock<std::mutex> lock(shared->mutex);
-            shared->debugSnapshot = snapshot;
-            shared->debugPaused = true;
-            shared->debugCommandHandled = false;
-          }
-          shared->debugCondition.notify_all();
-          std::unique_lock<std::mutex> lock(shared->mutex);
-          shared->debugCondition.wait(
-            lock, [&shared, this] { return shared->debugCommandHandled || stop_.load(); });
-          if (stop_.load()) {
-            shared->debugPaused = false;
-            return ngl::core::DebugCommand::Stop;
-          }
-          const ngl::core::DebugCommand command = shared->debugCommand;
-          shared->debugPaused = false;
-          return command;
-        },
-        &stop_, shared->inputStream.get(), entry, &shared->drawing);
+      auto result = bytecode ? engine.runDebugBytecode(
+                                 bytes, stream, options,
+                                 [shared, this](const ngl::core::DebugSnapshot &snapshot) {
+                                   {
+                                     std::unique_lock<std::mutex> lock(shared->mutex);
+                                     shared->debugSnapshot = snapshot;
+                                     shared->debugPaused = true;
+                                     shared->debugCommandHandled = false;
+                                   }
+                                   shared->debugCondition.notify_all();
+                                   std::unique_lock<std::mutex> lock(shared->mutex);
+                                   shared->debugCondition.wait(lock, [&shared, this] {
+                                     return shared->debugCommandHandled || stop_.load();
+                                   });
+                                   if (stop_.load()) {
+                                     shared->debugPaused = false;
+                                     return ngl::core::DebugCommand::Stop;
+                                   }
+                                   const ngl::core::DebugCommand command = shared->debugCommand;
+                                   shared->debugPaused = false;
+                                   return command;
+                                 },
+                                 &stop_, shared->inputStream.get(), &shared->drawing)
+                             : engine.runDebug(
+                                 source, stream, options,
+                                 [shared, this](const ngl::core::DebugSnapshot &snapshot) {
+                                   {
+                                     std::unique_lock<std::mutex> lock(shared->mutex);
+                                     shared->debugSnapshot = snapshot;
+                                     shared->debugPaused = true;
+                                     shared->debugCommandHandled = false;
+                                   }
+                                   shared->debugCondition.notify_all();
+                                   std::unique_lock<std::mutex> lock(shared->mutex);
+                                   shared->debugCondition.wait(lock, [&shared, this] {
+                                     return shared->debugCommandHandled || stop_.load();
+                                   });
+                                   if (stop_.load()) {
+                                     shared->debugPaused = false;
+                                     return ngl::core::DebugCommand::Stop;
+                                   }
+                                   const ngl::core::DebugCommand command = shared->debugCommand;
+                                   shared->debugPaused = false;
+                                   return command;
+                                 },
+                                 &stop_, shared->inputStream.get(), entry, &shared->drawing);
+      if (!result.message.empty() && result.diagnostics.empty()) {
+        result.diagnostics.push_back(
+          ngl::core::Diagnostic{result.message, 1, 1, ngl::core::SourceSpan{}});
+      }
       std::lock_guard<std::mutex> lock(shared->mutex);
       shared->diagnostics = result.diagnostics;
       shared->status = result.status;
@@ -2079,7 +2285,14 @@ private:
     }
     if (debugPaused && runPage_ != nullptr && runPage_->editor != nullptr) {
       showDebugSnapshot(debugSnapshot);
-      if (sameFile(runPage_, debugSnapshot.path)) {
+      if (runPage_->bytecode) {
+        const int row =
+          listingRowForSourceLine(runPage_->editor->toPlainText(), debugSnapshot.line);
+        if (row > 0 && runPage_->editor->debugLine() != row) {
+          runPage_->editor->setDebugLine(row);
+        }
+        statusLabel_->setText(QStringLiteral("Пауза на рядку %1").arg(debugSnapshot.line));
+      } else if (sameFile(runPage_, debugSnapshot.path)) {
         if (runPage_->editor->debugLine() != debugSnapshot.line) {
           runPage_->editor->setDebugLine(debugSnapshot.line);
         }
@@ -2280,10 +2493,23 @@ private:
     help_->showTopic(word);
   }
 
-  void joinWorker() {
-    if (worker_.joinable()) {
-      worker_.join();
+  [[nodiscard]] bool executionBusy() const {
+    if (running_) {
+      return true;
     }
+    if (!worker_.joinable() || !shared_) {
+      return false;
+    }
+    std::lock_guard<std::mutex> lock(shared_->mutex);
+    return !shared_->done;
+  }
+
+  void joinWorker() {
+    if (!worker_.joinable()) {
+      return;
+    }
+    wakeExecution();
+    worker_.join();
   }
 
   QTabWidget *editors_ = nullptr;
@@ -2301,6 +2527,7 @@ private:
   FileSidebar *fileSidebar_ = nullptr;
   QListWidget *projectFiles_ = nullptr;
   QLabel *cursorLabel_ = nullptr;
+  QLabel *formsLabel_ = nullptr;
   QLabel *statusLabel_ = nullptr;
   QAction *runAction_ = nullptr;
   QAction *assembleAction_ = nullptr;

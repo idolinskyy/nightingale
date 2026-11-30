@@ -13,6 +13,14 @@ zlib
     https://zlib.net/zlib_license.html
     У Debian і Ubuntu текст лежить у /usr/share/doc/zlib1g/copyright.
 
+GMP
+    Точні цілі для факторіала, перестановок, комбінацій, розміщень і
+    найменшого спільного кратного, коли результат не вміщується у звичайне
+    число. Програма лінкується з системною libgmp, якщо її знайдено під час
+    конфігурування. Ліцензія GNU LGPL версії 3 або GNU GPL версії 2:
+    https://gmplib.org/
+    У Debian і Ubuntu текст лежить у /usr/share/doc/libgmp10/copyright.
+
 Hunspell 1.7
     Необов'язковий розбір українських форм імен. Якщо під час конфігурування
     знайдено бібліотеку та пару uk_UA.aff і uk_UA.dic, шляхи до цих файлів
@@ -42,6 +50,13 @@ Catch2
     Лише збірка тестів. У бінарники, .deb і AppImage версії 0.1 Catch2 не
     входить. Ліцензія Boost Software License 1.0:
     https://github.com/catchorg/Catch2/blob/devel/LICENSE.txt
+
+replxx 0.0.4
+    Історія, підсвітка і доповнення в терміналі команди nightingale.
+    Вихідний код завантажується під час конфігурування (мітка release-0.0.4)
+    і лінкується в бінарник статично. У пакунок окремою бібліотекою не входить.
+    Ліцензія BSD 3-Clause:
+    https://github.com/AmokHuginnsson/replxx/blob/release-0.0.4/LICENSE.md
 
 libstdc++ і glibc
     Постачаються системою, у пакунок Солов'я не копіюються. Зібраний бінарник

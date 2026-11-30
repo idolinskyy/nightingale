@@ -19,6 +19,34 @@ enum class Prec { None = 0, Or = 1, And = 2, Cmp = 3, Sum = 4, Product = 5, Powe
 
 [[nodiscard]] int precValue(Prec prec) { return static_cast<int>(prec); }
 
+[[nodiscard]] bool takesBareMath(const std::string &folded) {
+  static constexpr const char *names[] = {
+    "синус",
+    "косинус",
+    "тангенс",
+    "котангенс",
+    "арксинус",
+    "арккосинус",
+    "арктангенс",
+    "арккотангенс",
+    "радіани",
+    "градуси",
+    "експонента",
+    "натуральний-логарифм",
+    "десятковий-логарифм",
+    "факторіал",
+    "перестановки",
+    "знак",
+    "середнє",
+  };
+  for (const char *name : names) {
+    if (folded == name) {
+      return true;
+    }
+  }
+  return false;
+}
+
 class Parser {
 public:
   Parser(std::vector<Token> tokens, bool allowIncomplete)
@@ -593,6 +621,11 @@ private:
     ExprPtr from = parseExpression();
     expect(TokenKind::To);
     ExprPtr to = parseExpression();
+    ExprPtr step;
+    if (check(TokenKind::Identifier) && lowerUtf8(peek().text) == "кроком") {
+      advance();
+      step = parseExpression();
+    }
     auto statement = std::make_unique<Stmt>();
     statement->kind = StmtKind::For;
     statement->line = start.line;
@@ -600,6 +633,7 @@ private:
     statement->name = name.text;
     statement->expr = std::move(from);
     statement->expr2 = std::move(to);
+    statement->expr3 = std::move(step);
     statement->thenBody = parseBlock();
     expect(TokenKind::EndBlock);
     expect(TokenKind::Period);
@@ -848,7 +882,7 @@ private:
       }
       if ((nounKey(name.text) == lengthKey() || folded == "модуль" || folded == "округлити" ||
            folded == "квадратний-корінь" || folded == "донизу" || folded == "догори" ||
-           folded == "сіяти") &&
+           folded == "сіяти" || takesBareMath(folded)) &&
           startsExpression()) {
         auto call = makeExpr(ExprKind::Call, name);
         call->text = name.text;
@@ -1238,6 +1272,9 @@ void dumpStmt(const Stmt &statement, std::string &out, int indent) {
     out += "для " + statement.name + "\n";
     dumpExpr(statement.expr.get(), out, indent + 2);
     dumpExpr(statement.expr2.get(), out, indent + 2);
+    if (statement.expr3) {
+      dumpExpr(statement.expr3.get(), out, indent + 2);
+    }
     for (const auto &child : statement.thenBody) {
       dumpStmt(*child, out, indent + 2);
     }

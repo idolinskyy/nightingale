@@ -4,9 +4,14 @@
 #include "internal/unicode.hpp"
 
 #include <algorithm>
+#include <cstdlib>
 #include <fstream>
 #include <mutex>
 #include <unordered_map>
+
+#if defined(__linux__)
+#include <unistd.h>
+#endif
 
 #ifdef NGL_USE_HUNSPELL
 #include <hunspell/hunspell.hxx>
@@ -73,6 +78,73 @@ std::string readKey() {
   return key;
 }
 
+namespace {
+
+[[nodiscard]] bool bothReadable(const std::string &aff, const std::string &dic) {
+  const std::ifstream affFile(aff, std::ios::binary);
+  const std::ifstream dicFile(dic, std::ios::binary);
+  return affFile.good() && dicFile.good();
+}
+
+[[nodiscard]] std::string executableDirectory() {
+#if defined(__linux__)
+  std::string buffer(256, '\0');
+  while (true) {
+    const ssize_t length = ::readlink("/proc/self/exe", buffer.data(), buffer.size());
+    if (length < 0) {
+      return {};
+    }
+    if (static_cast<std::size_t>(length) < buffer.size()) {
+      buffer.resize(static_cast<std::size_t>(length));
+      break;
+    }
+    buffer.resize(buffer.size() * 2);
+  }
+  const auto slash = buffer.find_last_of('/');
+  if (slash == std::string::npos) {
+    return {};
+  }
+  return buffer.substr(0, slash);
+#else
+  return {};
+#endif
+}
+
+void addPair(std::vector<DictionaryCandidate> &found, const std::string &aff,
+             const std::string &dic) {
+  if (aff.empty() || dic.empty() || !bothReadable(aff, dic)) {
+    return;
+  }
+  for (const DictionaryCandidate &candidate : found) {
+    if (candidate.aff == aff && candidate.dic == dic) {
+      return;
+    }
+  }
+  found.push_back(DictionaryCandidate{aff, dic});
+}
+
+} // namespace
+
+std::vector<DictionaryCandidate> ukrainianDictionaryCandidates() {
+  std::vector<DictionaryCandidate> found;
+  const char *affEnv = std::getenv("NIGHTINGALE_HUNSPELL_AFF");
+  const char *dicEnv = std::getenv("NIGHTINGALE_HUNSPELL_DIC");
+  if (affEnv != nullptr && dicEnv != nullptr) {
+    addPair(found, affEnv, dicEnv);
+  }
+  const std::string beside = executableDirectory();
+  if (!beside.empty()) {
+    addPair(found, beside + "/uk_UA.aff", beside + "/uk_UA.dic");
+  }
+  addPair(found, "/usr/share/hunspell/uk_UA.aff", "/usr/share/hunspell/uk_UA.dic");
+  addPair(found, "/usr/local/share/hunspell/uk_UA.aff", "/usr/local/share/hunspell/uk_UA.dic");
+  addPair(found, "/usr/share/myspell/dicts/uk_UA.aff", "/usr/share/myspell/dicts/uk_UA.dic");
+#ifdef NGL_HUNSPELL_AFF
+  addPair(found, NGL_HUNSPELL_AFF, NGL_HUNSPELL_DIC);
+#endif
+  return found;
+}
+
 #ifdef NGL_USE_HUNSPELL
 namespace {
 
@@ -81,17 +153,16 @@ struct Dictionary {
   std::mutex mutex;
 
   Dictionary() {
-    try {
-      std::ifstream aff(NGL_HUNSPELL_AFF, std::ios::binary);
-      std::ifstream dic(NGL_HUNSPELL_DIC, std::ios::binary);
-      if (aff && dic) {
-        auto candidate = std::make_unique<Hunspell>(NGL_HUNSPELL_AFF, NGL_HUNSPELL_DIC);
-        const std::string encoding = candidate->get_dict_encoding();
+    for (const DictionaryCandidate &candidate : ukrainianDictionaryCandidates()) {
+      try {
+        auto loaded = std::make_unique<Hunspell>(candidate.aff.c_str(), candidate.dic.c_str());
+        const std::string encoding = loaded->get_dict_encoding();
         if (encoding == "UTF-8" || encoding == "utf-8") {
-          dictionary = std::move(candidate);
+          dictionary = std::move(loaded);
+          break;
         }
+      } catch (const std::exception &) {
       }
-    } catch (const std::exception &) {
     }
   }
 };
