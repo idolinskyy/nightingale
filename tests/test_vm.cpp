@@ -15,6 +15,7 @@
 #include <fstream>
 #include <iomanip>
 #include <iterator>
+#include <map>
 #include <sstream>
 #include <string>
 #include <thread>
@@ -76,19 +77,174 @@ TEST_CASE("Bundled examples run and are listed in the library", "[vm]") {
   std::sort(listed.begin(), listed.end());
   REQUIRE(files == listed);
   REQUIRE(files.size() >= 8);
+  const std::map<std::string, std::string> expected{
+    {"арифметика.слв",
+     "Добуток і сума: 14.\n"
+     "Степінь: 512; мінус: -4; різниця: 7.\n"
+     "Частка: 3.5; остача: 2.\n"
+     "Знаки зійшлися зі словами.\n"
+     "Дріб: 3.5; квадратний корінь: 3.\n"
+     "Межі: -2 5; -2 4.\n"
+     "Випадкове і пі в межах.\n"},
+    {"бюджет.слв",
+     "Оренда: 12000 грн.\n"
+     "Їжа: 9000 грн.\n"
+     "Проїзд: 2500 грн.\n"
+     "Ліки: 1800 грн.\n"
+     "Дозвілля: 3000 грн.\n"
+     "Дохід: 42000 грн.\n"
+     "Витрати: 28300 грн.\n"
+     "Залишок: 13700 грн.\n"
+     "На запас у 4200 грн вистачає.\n"},
+    {"введення.слв", "Вітаю, Олена!\n"},
+    {"включення.слв", "Фігури готові.\nПлоща: 42.\nПериметр: 26.\n"},
+    {"відбір.слв", "[3, 1, 4, 1]\n[4]\n[1, 1, 3, 4]\n"},
+    {"гаус.слв", "2x + y = 5.\nx + 3y = 10.\nx: 1.\ny: 3.\n"},
+    {"дії.слв", "Площа: 42.\nТа сама площа: 42.\nВітаю, Олено!\n"},
+    {"записи.слв", "X: 2.\nY: 5.\nПолів: 2.\nНазва: Яблука.\nЦіна: 12.\n"},
+    {"словники.слв",
+     "Олена: 12.\n"
+     "Після зміни: 11.\n"
+     "Ключів: 1.\n"
+     "[Олена]\n"
+     "Є Олена: так.\n"},
+    {"зразок.слв", "2\n3\n2\n"},
+    {"квадратне.слв",
+     "x² − 5x + 6 = 0.\n"
+     "Корені: 3 та 2.\n"
+     "x² + 1 = 0.\n"
+     "Дійсних коренів немає.\n"
+     "x² − 2x + 1 = 0.\n"
+     "Корінь: 1.\n"},
+    {"комуналка.слв",
+     "Світло, 180 кВт·год: 720 грн.\n"
+     "Вода, 8 м³: 288 грн.\n"
+     "Газ, 40 м³: 320 грн.\n"
+     "Утримання будинку: 450 грн.\n"
+     "Разом: 1778 грн.\n"},
+    {"кредит.слв",
+     "Сума: 100000 грн.\n"
+     "Ставка: 18% на 12 міс.\n"
+     "Платіж: 9168 грн на місяць.\n"
+     "Усього: 110016 грн.\n"
+     "Переплата: 10016 грн.\n"},
+    {"логіка.слв",
+     "Двері відчинено, вікно зачинено.\n"
+     "Хтось відчинив двері.\n"
+     "Порівняння логічних значень працює.\n"},
+    {"маршрут.слв",
+     "Київ — Львів, 540 км.\n"
+     "У дорозі: 6 год.\n"
+     "Пальне: 37.8 л.\n"
+     "Вартість пального: 2079 грн.\n"},
+    {"математика.слв",
+     "синус 30 = 0.5\n"
+     "косинус 60 = 0.5\n"
+     "тангенс 45 = 1\n"
+     "котангенс 45 = 1\n"
+     "арксинус 0.5 = 30\n"
+     "логарифм 8 за основою 2 = 3\n"
+     "кубічний корінь з 8 = 2\n"
+     "5! = 120\n"
+     "перестановки з 4 = 24\n"
+     "комбінації з 5 по 2 = 10\n"
+     "розміщення з 5 по 2 = 20\n"
+     "гіпотенуза 3 і 4 = 5\n"
+     "20% від 80 = 16\n"
+     "нсд 12 і 18 = 6\n"
+     "нск 4 і 6 = 12\n"
+     "пі і е зійшлися.\n"},
+    {"методи.слв", "4\n6\n"},
+    {"оцінки.слв",
+     "Підтягнути: Фізика (6).\n"
+     "Середній бал: 8.8.\n"
+     "Найнижчий: Фізика (6).\n"
+     "Найвищий: Історія (11).\n"},
+    {"податок.слв",
+     "Дохід: 85000 грн.\n"
+     "Податок 5%: 4250 грн.\n"
+     "Єдиний внесок: 1760 грн.\n"
+     "Разом до сплати: 6010 грн.\n"},
+    {"привітання.слв", "Привіт, Олена!\n1\n2\n3\n20\n"},
+    {"підземелля.слв",
+     "Підземелля\n"
+     "Мета: знайти корону, подолати лицаря на троні і наказати вийти.\n"
+     "Порожній рядок або наказ вихід завершує гру.\n"
+     "Накази: оглянути, стан, торба, північ, південь, схід, захід,\n"
+     "взяти, атакувати, випити, купити, читати, вийти, вихід, допомога.\n"
+     "— Брама —\n"
+     "Сира брама. Смолоскипи димлять, а на південь веде зала.\n"
+     "Шлях: південь.\n"
+     "Тут лежить: смолоскип.\n"
+     "До зустрічі.\n"},
+    {"рецепт.слв",
+     "Порцій: 4 → 6.\n"
+     "Буряк: 600 г.\n"
+     "Картопля: 450 г.\n"
+     "Капуста: 450 г.\n"
+     "М'ясо: 750 г.\n"
+     "Вода: 3000 г.\n"},
+    {"сон.слв",
+     "Відбій: 00:40.\n"
+     "Підйом: 06:50.\n"
+     "Сон: 6 год 10 хв.\n"
+     "Для відпочинку замало: варто лягти раніше.\n"},
+    {"списки.слв",
+     "Кількість: 4.\n"
+     "Перше: 3.\n"
+     "Сума після прибирання: 9.\n"
+     "Записаний елемент: 9.\n"},
+    {"справи.слв",
+     "15 хв — Подзвонити лікареві.\n"
+     "20 хв — Купити хліб.\n"
+     "Лишилось справ: 2.\n"
+     "Разом: 35 хв.\n"},
+    {"табель.слв",
+     "Годин за тиждень: 44.\n"
+     "Понаднормових: 4.\n"
+     "До виплати: 8280 грн.\n"},
+    {"текст.слв",
+     "Літер: 7.\n"
+     "Перша літера: С.\n"
+     "Число з тексту: 42.\n"
+     "Текст із числа: 7.\n"
+     "Разом: Соловей співає.\n"
+     "Соло\n"
+     "Салавей\n"
+     "ЇЖАК\n"
+     "так\n"
+     "б\n"},
+    {"фігури.слв", "Фігури готові.\n"},
+    {"цикли.слв", "Сума без трійки: 7.\nКрок: 1.\nКрок: 2.\nКрок: 3.\n"},
+    {"чек.слв",
+     "Молоко: 84 грн.\n"
+     "Хліб: 28 грн.\n"
+     "Яблука: 45 грн.\n"
+     "Сума: 157 грн.\n"
+     "Знижка: 16 грн.\n"
+     "До сплати: 141 грн.\n"
+     "Решта: 359 грн.\n"},
+    {"черепаха.слв", "квадрат\n"},
+    {"індекс.слв", "Маса: 72 кг, зріст: 178 см.\nІндекс: 22.7.\nВисновок: норма.\n"},
+  };
+  REQUIRE(expected.size() == files.size());
   for (const std::string &file : files) {
+    INFO(file);
+    REQUIRE(expected.contains(file));
     std::ifstream input(directory / file);
     const std::string source((std::istreambuf_iterator<char>(input)), {});
+    std::istringstream answers(file == "введення.слв" ? "Олена\n" : "\n");
     std::ostringstream stream;
     ngl::core::Engine engine;
-    const auto result = engine.run(source, stream, nullptr, nullptr, (directory / file).string());
+    const auto result =
+      engine.run(source, stream, nullptr, &answers, (directory / file).string());
     if (result.status != ngl::core::RunStatus::Ok) {
       for (const auto &diagnostic : result.diagnostics) {
         INFO(ngl::core::formatDiagnostic(diagnostic));
       }
     }
     REQUIRE(result.status == ngl::core::RunStatus::Ok);
-    REQUIRE_FALSE(stream.str().empty());
+    REQUIRE(stream.str() == expected.at(file));
   }
 }
 
@@ -285,6 +441,8 @@ TEST_CASE("Engine supplies language keywords for completion", "[vm]") {
   REQUIRE(std::find(words.begin(), words.end(), "нехай") != words.end());
   REQUIRE(std::find(words.begin(), words.end(), "записати") != words.end());
   REQUIRE(std::find(words.begin(), words.end(), "прочитати файл") != words.end());
+  REQUIRE(std::find(words.begin(), words.end(), "словник") != words.end());
+  REQUIRE(std::find(words.begin(), words.end(), "ключі") != words.end());
 }
 
 TEST_CASE("Formatter preserves strings, comments and program behavior", "[vm]") {
@@ -1519,29 +1677,42 @@ TEST_CASE("File builtins append and read UTF-8 text with diagnostics", "[vm]") {
     }
   } cleanup{directory};
   const std::string path = (directory / "дані.txt").string();
+  const std::string entry = (directory / "головна.слв").string();
+  ngl::core::Engine engine;
+  const auto runFile = [&](std::string_view source, std::string &output) {
+    std::ostringstream stream;
+    const auto result = engine.run(source, stream, nullptr, nullptr, entry);
+    output = stream.str();
+    return result;
+  };
   std::string output;
-  auto result = run("записати з «" + path +
-                      "» та «Привіт».\n"
-                      "записати з «" +
-                      path +
-                      "» та \"\\nсвіт\".\n"
-                      "написати прочитати файл з «" +
-                      path + "».\n",
-                    output);
+  auto result = runFile("записати з «" + path +
+                          "» та «Привіт».\n"
+                          "записати з «" +
+                          path +
+                          "» та \"\\nсвіт\".\n"
+                          "написати прочитати файл з «" +
+                          path + "».\n",
+                        output);
   REQUIRE(result.status == ngl::core::RunStatus::Ok);
   REQUIRE(output == "Привіт\nсвіт\n");
-  result = run("написати прочитати файл з «" + (directory / "відсутній").string() + "».\n", output);
+  result = runFile("записати з «дані.txt» та «ще».\nнаписати прочитати файл з «дані.txt».\n",
+                   output);
+  REQUIRE(result.status == ngl::core::RunStatus::Ok);
+  REQUIRE(output == "Привіт\nсвітще\n");
+  result =
+    runFile("написати прочитати файл з «" + (directory / "відсутній").string() + "».\n", output);
   REQUIRE(result.status == ngl::core::RunStatus::Error);
   REQUIRE(result.diagnostics.front().line == 1);
   REQUIRE(result.diagnostics.front().message.find("прочитати файл") != std::string::npos);
-  result = run("записати з «" + (directory / "немає" / "файл").string() + "» та «x».\n", output);
+  result =
+    runFile("записати з «" + (directory / "немає" / "файл").string() + "» та «x».\n", output);
   REQUIRE(result.status == ngl::core::RunStatus::Error);
   REQUIRE(result.diagnostics.front().message.find("записати файл") != std::string::npos);
-  result = run("записати з 1 та «x».\n", output);
+  result = runFile("записати з 1 та «x».\n", output);
   REQUIRE(result.status == ngl::core::RunStatus::Error);
   const std::string uncheckedPath = (directory / "не-створювати").string();
-  ngl::core::Engine engine;
-  REQUIRE(engine.check("записати з «" + uncheckedPath + "» та «x».").status ==
+  REQUIRE(engine.check("записати з «" + uncheckedPath + "» та «x».", entry).status ==
           ngl::core::RunStatus::Ok);
   REQUIRE_FALSE(std::filesystem::exists(uncheckedPath));
   {
@@ -1550,15 +1721,69 @@ TEST_CASE("File builtins append and read UTF-8 text with diagnostics", "[vm]") {
     REQUIRE(static_cast<bool>(invalid));
   }
   result =
-    run("написати прочитати файл з «" + (directory / "invalid.txt").string() + "».\n", output);
+    runFile("написати прочитати файл з «" + (directory / "invalid.txt").string() + "».\n", output);
   REQUIRE(result.status == ngl::core::RunStatus::Error);
   REQUIRE(result.diagnostics.front().message.find("UTF-8") != std::string::npos);
   std::string nulPath = "записати з «abc";
   nulPath.push_back('\0');
   nulPath += "def» та «x».\n";
-  result = run(nulPath, output);
+  result = runFile(nulPath, output);
   REQUIRE(result.status == ngl::core::RunStatus::Error);
   REQUIRE(result.diagnostics.front().message.find("нульовий символ") != std::string::npos);
+  result = runFile("написати прочитати файл з «/etc/hostname».\n", output);
+  REQUIRE(result.status == ngl::core::RunStatus::Error);
+  REQUIRE(result.diagnostics.front().message.find("межі теки програми") != std::string::npos);
+  result = runFile("записати з «../поза.txt» та «x».\n", output);
+  REQUIRE(result.status == ngl::core::RunStatus::Error);
+  REQUIRE(result.diagnostics.front().message.find("межі теки програми") != std::string::npos);
+
+  const auto outsideDir =
+    std::filesystem::temp_directory_path() /
+    ("nightingale-outside-" +
+     std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+  REQUIRE(std::filesystem::create_directory(outsideDir));
+  struct OutsideCleanup {
+    std::filesystem::path path;
+    ~OutsideCleanup() {
+      std::error_code error;
+      std::filesystem::remove_all(path, error);
+    }
+  } outsideCleanup{outsideDir};
+  const auto secret = outsideDir / "секрет.txt";
+  {
+    std::ofstream leaked(secret, std::ios::binary);
+    leaked << "LEAK\n";
+  }
+  std::filesystem::create_symlink(secret, directory / "лінк.txt");
+  result = runFile("написати прочитати файл з «лінк.txt».\n", output);
+  REQUIRE(result.status == ngl::core::RunStatus::Error);
+  REQUIRE(output.empty());
+  REQUIRE(result.diagnostics.front().message.find("межі теки програми") != std::string::npos);
+  std::filesystem::create_symlink(secret, directory / "лінк-запис.txt");
+  result = runFile("записати з «лінк-запис.txt» та «ПЕРЕЗАПИС».\n", output);
+  REQUIRE(result.status == ngl::core::RunStatus::Error);
+  REQUIRE(result.diagnostics.front().message.find("межі теки програми") != std::string::npos);
+  {
+    std::ifstream leaked(secret, std::ios::binary);
+    std::string kept((std::istreambuf_iterator<char>(leaked)), std::istreambuf_iterator<char>());
+    REQUIRE(kept == "LEAK\n");
+  }
+
+  const auto built = engine.buildBytecode("написати прочитати файл з «дані.txt».\n", entry);
+  REQUIRE(built.status == ngl::core::RunStatus::Ok);
+  std::ostringstream imageOut;
+  const auto imageRead = engine.runBytecode(built.bytes, imageOut);
+  REQUIRE(imageRead.status == ngl::core::RunStatus::Ok);
+  REQUIRE(imageOut.str() == "Привіт\nсвітще\n");
+
+  const auto escapedImage =
+    engine.buildBytecode("написати прочитати файл з «" + secret.string() + "».\n", entry);
+  REQUIRE(escapedImage.status == ngl::core::RunStatus::Ok);
+  std::ostringstream escapedOut;
+  const auto escapedRun = engine.runBytecode(escapedImage.bytes, escapedOut);
+  REQUIRE(escapedRun.status == ngl::core::RunStatus::Error);
+  REQUIRE(escapedOut.str().empty());
+  REQUIRE(escapedRun.diagnostics.front().message.find("межі теки програми") != std::string::npos);
 }
 
 TEST_CASE("Current time uses the system local time zone", "[vm]") {
@@ -1862,10 +2087,36 @@ TEST_CASE("Include stitches files from the including directory", "[vm]") {
   std::ostringstream absoluteOut;
   const std::string absoluteSource =
     "включити «" + (root / "дані.слв").string() + "».\nнаписати сторона.\n";
-  const auto absolute = engine.run(absoluteSource, absoluteOut);
+  const auto absolute = engine.run(absoluteSource, absoluteOut, nullptr, nullptr, entry);
   REQUIRE(absolute.status == ngl::core::RunStatus::Ok);
   REQUIRE(absoluteOut.str() == "всередині\n5\n");
 
+  std::ostringstream outsideOut;
+  const auto outside = engine.run(absoluteSource, outsideOut);
+  REQUIRE(outside.status == ngl::core::RunStatus::Error);
+  REQUIRE(outside.diagnostics.front().message.find("межі теки програми") != std::string::npos);
+
+  const auto escaped = engine.check("включити «../поза.слв».\n", entry);
+  REQUIRE(escaped.status == ngl::core::RunStatus::Error);
+  REQUIRE(escaped.diagnostics.front().message.find("межі теки програми") != std::string::npos);
+
+  const auto outsideRoot = root.parent_path() / "nightingale-include-outside";
+  std::filesystem::remove_all(outsideRoot);
+  std::filesystem::create_directories(outsideRoot);
+  write(outsideRoot / "поза.слв", "написати «поза».\n");
+  std::filesystem::create_symlink(outsideRoot / "поза.слв", root / "лінк.слв");
+  const auto linked = engine.check("включити «лінк.слв».\n", entry);
+  REQUIRE(linked.status == ngl::core::RunStatus::Error);
+  REQUIRE(linked.diagnostics.front().message.find("межі теки програми") != std::string::npos);
+
+  write(root / "пакет" / "втеча.слв",
+        "включити «../../nightingale-include-outside/поза.слв».\n");
+  const auto nestedEscape = engine.check("включити «пакет/втеча.слв».\n", entry);
+  REQUIRE(nestedEscape.status == ngl::core::RunStatus::Error);
+  REQUIRE(nestedEscape.diagnostics.front().message.find("межі теки програми") !=
+          std::string::npos);
+
+  std::filesystem::remove_all(outsideRoot);
   std::filesystem::remove_all(root);
 }
 
@@ -2053,7 +2304,413 @@ TEST_CASE("Bytecode file round-trips and rejects a foreign version", "[vm]") {
   REQUIRE(plainRun.str() == compressedRun.str());
 }
 
-TEST_CASE("List element assignment and square root") {
+TEST_CASE("Bytecode rejects a jump past the end of a chunk", "[vm]") {
+  ngl::core::Engine engine;
+  const auto requireCorrupt = [&](const std::string &bytes) {
+    std::ostringstream output;
+    const auto result = engine.runBytecode(bytes, output);
+    REQUIRE(result.status == ngl::core::RunStatus::Error);
+    REQUIRE(output.str().empty());
+    REQUIRE(result.message.find("пошкоджено") != std::string::npos);
+  };
+
+  const auto built = engine.buildBytecode("написати 1.\n");
+  REQUIRE(built.status == ngl::core::RunStatus::Ok);
+  ngl::core::BytecodeImage image = ngl::core::decodeBytecode(built.bytes);
+  REQUIRE(image.ok);
+  REQUIRE_FALSE(image.program.main.code.empty());
+  image.program.main.code.back().op = ngl::core::Op::Jump;
+  image.program.main.code.back().a = 9999;
+  requireCorrupt(ngl::core::encodeBytecode(image.program));
+
+  ngl::core::BytecodeImage jumpToEnd = ngl::core::decodeBytecode(built.bytes);
+  REQUIRE(jumpToEnd.ok);
+  jumpToEnd.program.main.code.back().op = ngl::core::Op::Jump;
+  jumpToEnd.program.main.code.back().a =
+    static_cast<std::uint32_t>(jumpToEnd.program.main.code.size());
+  std::ostringstream endOut;
+  REQUIRE(engine.runBytecode(ngl::core::encodeBytecode(jumpToEnd.program), endOut).status ==
+          ngl::core::RunStatus::Ok);
+  REQUIRE(endOut.str() == "1\n");
+
+  ngl::core::BytecodeImage vmImage = ngl::core::decodeBytecode(built.bytes);
+  REQUIRE(vmImage.ok);
+  vmImage.program.main.code.back().op = ngl::core::Op::Jump;
+  vmImage.program.main.code.back().a = 9999;
+  std::vector<ngl::core::Value> globals(vmImage.program.globalNames.size());
+  std::ostringstream vmOut;
+  const auto vmResult =
+    ngl::core::execute(vmImage.program, globals, vmOut, nullptr, nullptr);
+  REQUIRE(vmResult.status == ngl::core::RunStatus::Error);
+  REQUIRE_FALSE(vmResult.diagnostics.empty());
+  REQUIRE(vmResult.diagnostics.front().message.find("Внутрішня помилка") != std::string::npos);
+
+  const auto branched = engine.buildBytecode("якщо так тоді\nнаписати 1.\nкінець.\n");
+  REQUIRE(branched.status == ngl::core::RunStatus::Ok);
+  ngl::core::BytecodeImage branchImage = ngl::core::decodeBytecode(branched.bytes);
+  REQUIRE(branchImage.ok);
+  bool patchedFalse = false;
+  for (ngl::core::Instruction &instruction : branchImage.program.main.code) {
+    if (instruction.op == ngl::core::Op::JumpIfFalse) {
+      instruction.a = 9999;
+      patchedFalse = true;
+      break;
+    }
+  }
+  REQUIRE(patchedFalse);
+  requireCorrupt(ngl::core::encodeBytecode(branchImage.program));
+
+  const auto called =
+    engine.buildBytecode("дія приклад дає\nнаписати 1.\nкінець.\nприклад.\n");
+  REQUIRE(called.status == ngl::core::RunStatus::Ok);
+  ngl::core::BytecodeImage functionImage = ngl::core::decodeBytecode(called.bytes);
+  REQUIRE(functionImage.ok);
+  REQUIRE_FALSE(functionImage.program.functions.empty());
+  REQUIRE_FALSE(functionImage.program.functions[0].chunk.code.empty());
+  functionImage.program.functions[0].chunk.code.back().op = ngl::core::Op::Jump;
+  functionImage.program.functions[0].chunk.code.back().a = 9999;
+  requireCorrupt(ngl::core::encodeBytecode(functionImage.program));
+}
+
+TEST_CASE("Bytecode rejects a load of an uninitialized global", "[vm]") {
+  ngl::core::Engine engine;
+  const auto built = engine.buildBytecode("нехай x це 1.\nнаписати x.\n");
+  REQUIRE(built.status == ngl::core::RunStatus::Ok);
+  ngl::core::BytecodeImage image = ngl::core::decodeBytecode(built.bytes);
+  REQUIRE(image.ok);
+  bool removedStore = false;
+  for (ngl::core::Instruction &instruction : image.program.main.code) {
+    if (instruction.op == ngl::core::Op::StoreGlobal) {
+      instruction.op = ngl::core::Op::Pop;
+      removedStore = true;
+      break;
+    }
+  }
+  REQUIRE(removedStore);
+  const std::string broken = ngl::core::encodeBytecode(image.program);
+
+  std::ostringstream output;
+  const auto result = engine.runBytecode(broken, output);
+  REQUIRE(result.status == ngl::core::RunStatus::Error);
+  REQUIRE(output.str().empty());
+  REQUIRE(result.diagnostics.front().message.find("ще не задано") != std::string::npos);
+}
+
+TEST_CASE("Bytecode rejects an unbounded local count", "[vm]") {
+  ngl::core::Engine engine;
+  const auto built = engine.buildBytecode("дія приклад дає\n"
+                                          "  написати 1.\n"
+                                          "кінець.\n"
+                                          "приклад.\n");
+  REQUIRE(built.status == ngl::core::RunStatus::Ok);
+  ngl::core::BytecodeImage image = ngl::core::decodeBytecode(built.bytes);
+  REQUIRE(image.ok);
+  REQUIRE(image.program.functions.size() == 1);
+  const auto requireCorrupt = [&](const ngl::core::CompiledProgram &program) {
+    std::ostringstream output;
+    const auto result = engine.runBytecode(ngl::core::encodeBytecode(program), output);
+    REQUIRE(result.status == ngl::core::RunStatus::Error);
+    REQUIRE(output.str().empty());
+    REQUIRE(result.message.find("пошкоджено") != std::string::npos);
+  };
+
+  image.program.functions[0].localCount = 0xFFFFFFFFu;
+  requireCorrupt(image.program);
+
+  ngl::core::BytecodeImage overCap = ngl::core::decodeBytecode(built.bytes);
+  REQUIRE(overCap.ok);
+  overCap.program.functions[0].localCount = 1'000'001;
+  requireCorrupt(overCap.program);
+
+  const auto parameterized =
+    engine.buildBytecode("дія приклад з x дає\nнаписати x.\nкінець.\nприклад з 1.\n");
+  REQUIRE(parameterized.status == ngl::core::RunStatus::Ok);
+  ngl::core::BytecodeImage arityImage = ngl::core::decodeBytecode(parameterized.bytes);
+  REQUIRE(arityImage.ok);
+  REQUIRE(arityImage.program.functions.size() == 1);
+  REQUIRE(arityImage.program.functions[0].arity == 1);
+  arityImage.program.functions[0].localCount = 0;
+  requireCorrupt(arityImage.program);
+
+  ngl::core::BytecodeImage slotImage = ngl::core::decodeBytecode(built.bytes);
+  REQUIRE(slotImage.ok);
+  bool patchedLocal = false;
+  for (ngl::core::Instruction &instruction : slotImage.program.functions[0].chunk.code) {
+    if (instruction.op == ngl::core::Op::LoadLocal ||
+        instruction.op == ngl::core::Op::StoreLocal) {
+      instruction.a = 99;
+      patchedLocal = true;
+      break;
+    }
+  }
+  if (!patchedLocal) {
+    ngl::core::BytecodeImage locals =
+      ngl::core::decodeBytecode(parameterized.bytes);
+    REQUIRE(locals.ok);
+    for (ngl::core::Instruction &instruction : locals.program.functions[0].chunk.code) {
+      if (instruction.op == ngl::core::Op::LoadLocal) {
+        instruction.a = 99;
+        patchedLocal = true;
+        break;
+      }
+    }
+    REQUIRE(patchedLocal);
+    requireCorrupt(locals.program);
+  } else {
+    requireCorrupt(slotImage.program);
+  }
+
+  const auto method = engine.buildBytecode("запис точка має\n"
+                                           "дія показати дає\n"
+                                           "написати 1.\n"
+                                           "кінець.\n"
+                                           "кінець.\n"
+                                           "нехай а це точка.\n"
+                                           "показати у а.\n");
+  REQUIRE(method.status == ngl::core::RunStatus::Ok);
+  ngl::core::BytecodeImage methodImage = ngl::core::decodeBytecode(method.bytes);
+  REQUIRE(methodImage.ok);
+  REQUIRE_FALSE(methodImage.program.shapes.empty());
+  REQUIRE_FALSE(methodImage.program.shapes[0].methods.empty());
+  const auto methodIndex = methodImage.program.shapes[0].methods[0].function;
+  REQUIRE(methodIndex < methodImage.program.functions.size());
+  REQUIRE(methodImage.program.functions[methodIndex].localCount >
+          static_cast<std::uint32_t>(methodImage.program.functions[methodIndex].arity));
+  methodImage.program.functions[methodIndex].localCount =
+    static_cast<std::uint32_t>(methodImage.program.functions[methodIndex].arity);
+  requireCorrupt(methodImage.program);
+}
+
+TEST_CASE("Bytecode rejects out-of-range constant, call and global indices", "[vm]") {
+  ngl::core::Engine engine;
+  const auto requireCorrupt = [&](const std::string &bytes) {
+    std::ostringstream output;
+    const auto result = engine.runBytecode(bytes, output);
+    REQUIRE(result.status == ngl::core::RunStatus::Error);
+    REQUIRE(output.str().empty());
+    REQUIRE(result.message.find("пошкоджено") != std::string::npos);
+  };
+  const auto requireVmReject = [](ngl::core::CompiledProgram program) {
+    std::vector<ngl::core::Value> globals(program.globalNames.size());
+    std::ostringstream output;
+    const auto result = ngl::core::execute(program, globals, output, nullptr, nullptr);
+    REQUIRE(result.status == ngl::core::RunStatus::Error);
+    REQUIRE(output.str().empty());
+    REQUIRE_FALSE(result.diagnostics.empty());
+    REQUIRE(result.diagnostics.front().message.find("Внутрішня помилка") != std::string::npos);
+  };
+
+  const auto printed = engine.buildBytecode("написати 1.\n");
+  REQUIRE(printed.status == ngl::core::RunStatus::Ok);
+  ngl::core::BytecodeImage constImage = ngl::core::decodeBytecode(printed.bytes);
+  REQUIRE(constImage.ok);
+  bool patchedConst = false;
+  for (ngl::core::Instruction &instruction : constImage.program.main.code) {
+    if (instruction.op == ngl::core::Op::Const) {
+      instruction.a = 99;
+      patchedConst = true;
+      break;
+    }
+  }
+  REQUIRE(patchedConst);
+  requireCorrupt(ngl::core::encodeBytecode(constImage.program));
+  requireVmReject(constImage.program);
+
+  const auto stored = engine.buildBytecode("нехай x це 1.\nнаписати x.\n");
+  REQUIRE(stored.status == ngl::core::RunStatus::Ok);
+  ngl::core::BytecodeImage globalImage = ngl::core::decodeBytecode(stored.bytes);
+  REQUIRE(globalImage.ok);
+  bool patchedGlobal = false;
+  for (ngl::core::Instruction &instruction : globalImage.program.main.code) {
+    if (instruction.op == ngl::core::Op::LoadGlobal ||
+        instruction.op == ngl::core::Op::StoreGlobal) {
+      instruction.a = 99;
+      patchedGlobal = true;
+      break;
+    }
+  }
+  REQUIRE(patchedGlobal);
+  requireCorrupt(ngl::core::encodeBytecode(globalImage.program));
+  requireVmReject(globalImage.program);
+
+  ngl::core::BytecodeImage storeImage = ngl::core::decodeBytecode(stored.bytes);
+  REQUIRE(storeImage.ok);
+  bool patchedStore = false;
+  for (ngl::core::Instruction &instruction : storeImage.program.main.code) {
+    if (instruction.op == ngl::core::Op::StoreGlobal) {
+      instruction.a = 99;
+      patchedStore = true;
+      break;
+    }
+  }
+  REQUIRE(patchedStore);
+  requireCorrupt(ngl::core::encodeBytecode(storeImage.program));
+  requireVmReject(storeImage.program);
+
+  const auto called =
+    engine.buildBytecode("дія приклад дає\nнаписати 1.\nкінець.\nприклад.\n");
+  REQUIRE(called.status == ngl::core::RunStatus::Ok);
+  ngl::core::BytecodeImage callImage = ngl::core::decodeBytecode(called.bytes);
+  REQUIRE(callImage.ok);
+  bool patchedCall = false;
+  for (ngl::core::Instruction &instruction : callImage.program.main.code) {
+    if (instruction.op == ngl::core::Op::Call) {
+      instruction.a = 99;
+      patchedCall = true;
+      break;
+    }
+  }
+  REQUIRE(patchedCall);
+  requireCorrupt(ngl::core::encodeBytecode(callImage.program));
+  requireVmReject(callImage.program);
+}
+
+TEST_CASE("Uncompressed and shape bytecode larger than 64 MiB is rejected", "[vm]") {
+  const auto oversized = [](std::uint32_t version) {
+    std::string bytes = "SLVB";
+    for (int shift = 0; shift < 32; shift += 8) {
+      bytes.push_back(static_cast<char>((version >> shift) & 0xFF));
+    }
+    bytes.append(64 * 1024 * 1024 + 1, '\0');
+    return bytes;
+  };
+  ngl::core::Engine engine;
+  for (const std::uint32_t version :
+       {ngl::core::kBytecodeVersion, ngl::core::kBytecodeShapeVersion}) {
+    const std::string bytes = oversized(version);
+    const auto decoded = ngl::core::decodeBytecode(bytes);
+    REQUIRE_FALSE(decoded.ok);
+    REQUIRE(decoded.message.find("пошкоджено") != std::string::npos);
+    std::ostringstream output;
+    const auto result = engine.runBytecode(bytes, output);
+    REQUIRE(result.status == ngl::core::RunStatus::Error);
+    REQUIRE(output.str().empty());
+    REQUIRE(result.message.find("пошкоджено") != std::string::npos);
+  }
+}
+
+TEST_CASE("Runtime caps reject oversized files, lists, strings and drawings", "[vm]") {
+  const auto directory =
+    std::filesystem::temp_directory_path() /
+    ("nightingale-caps-" +
+     std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+  REQUIRE(std::filesystem::create_directory(directory));
+  struct Cleanup {
+    std::filesystem::path path;
+    ~Cleanup() {
+      std::error_code error;
+      std::filesystem::remove_all(path, error);
+    }
+  } cleanup{directory};
+  const std::string entry = (directory / "головна.слв").string();
+  ngl::core::Engine engine;
+
+  {
+    std::ofstream huge(directory / "великий.txt", std::ios::binary);
+    huge << std::string(16 * 1024 * 1024 + 1, 'a');
+  }
+  std::ostringstream fileOut;
+  const auto hugeRead =
+    engine.run("написати прочитати файл з «великий.txt».\n", fileOut, nullptr, nullptr, entry);
+  REQUIRE(hugeRead.status == ngl::core::RunStatus::Error);
+  REQUIRE(fileOut.str().empty());
+  REQUIRE(hugeRead.diagnostics.front().message.find("завеликий") != std::string::npos);
+
+  const auto listed = engine.buildBytecode("нехай числа це список з 1.\n");
+  REQUIRE(listed.status == ngl::core::RunStatus::Ok);
+  ngl::core::BytecodeImage listImage = ngl::core::decodeBytecode(listed.bytes);
+  REQUIRE(listImage.ok);
+  bool patchedList = false;
+  for (ngl::core::Instruction &instruction : listImage.program.main.code) {
+    if (instruction.op == ngl::core::Op::MakeList) {
+      instruction.a = 1'000'001;
+      patchedList = true;
+      break;
+    }
+  }
+  REQUIRE(patchedList);
+  std::ostringstream listOut;
+  const auto hugeList = engine.runBytecode(ngl::core::encodeBytecode(listImage.program), listOut);
+  REQUIRE(hugeList.status == ngl::core::RunStatus::Error);
+  REQUIRE(listOut.str().empty());
+  REQUIRE(hugeList.message.find("пошкоджено") != std::string::npos);
+
+  std::ostringstream grownOut;
+  const auto grown = engine.run("нехай числа це список з 1.\n"
+                                "нехай номер це 0.\n"
+                                "поки номер < 1000000\n"
+                                "  нехай номер це номер + 1.\n"
+                                "  додати 1 до списку числа.\n"
+                                "кінець.\n",
+                                grownOut);
+  REQUIRE(grown.status == ngl::core::RunStatus::Error);
+  REQUIRE(grown.diagnostics.front().message.find("Список завеликий") != std::string::npos);
+
+  std::ostringstream textOut;
+  const auto grownText = engine.run("нехай текст це «a».\n"
+                                    "для кожного кроку від 1 до 25\n"
+                                    "  нехай текст це текст + текст.\n"
+                                    "кінець.\n",
+                                    textOut);
+  REQUIRE(grownText.status == ngl::core::RunStatus::Error);
+  REQUIRE(grownText.diagnostics.front().message.find("Текст завеликий") != std::string::npos);
+
+  ngl::core::Drawing drawing;
+  std::ostringstream drawOut;
+  const auto drawn = engine.run("опустити перо.\n"
+                                "для кожного кроку від 1 до 100001\n"
+                                "  уперед 1.\n"
+                                "кінець.\n",
+                                drawOut, nullptr, nullptr, {}, &drawing);
+  REQUIRE(drawn.status == ngl::core::RunStatus::Error);
+  REQUIRE(drawn.diagnostics.front().message.find("Малюнок завеликий") != std::string::npos);
+  REQUIRE(drawing.segments().size() == ngl::core::Drawing::maxSegments);
+
+  const auto stacked = engine.buildBytecode("написати 1.\n");
+  REQUIRE(stacked.status == ngl::core::RunStatus::Ok);
+  ngl::core::BytecodeImage stackImage = ngl::core::decodeBytecode(stacked.bytes);
+  REQUIRE(stackImage.ok);
+  REQUIRE_FALSE(stackImage.program.main.constants.empty());
+  stackImage.program.main.code = {
+    ngl::core::Instruction{ngl::core::Op::Const, 0, 0, 1, 1, {1, 1, 1, 1}},
+    ngl::core::Instruction{ngl::core::Op::Jump, 0, 0, 1, 1, {1, 1, 1, 1}},
+  };
+  std::vector<ngl::core::Value> globals(stackImage.program.globalNames.size());
+  std::ostringstream stackOut;
+  const auto overflow =
+    ngl::core::execute(stackImage.program, globals, stackOut, nullptr, nullptr);
+  REQUIRE(overflow.status == ngl::core::RunStatus::Error);
+  REQUIRE(overflow.diagnostics.front().message.find("стек") != std::string::npos);
+}
+
+TEST_CASE("Call depth above 256 is rejected", "[vm]") {
+  std::string output;
+  auto result = run("дія глибина з n дає\n"
+                    "якщо n = 0 тоді\n"
+                    "повернути 0.\n"
+                    "кінець.\n"
+                    "повернути глибина з (n - 1).\n"
+                    "кінець.\n"
+                    "написати глибина з 10.\n",
+                    output);
+  REQUIRE(result.status == ngl::core::RunStatus::Ok);
+  REQUIRE(output == "0\n");
+
+  result = run("дія глибина з n дає\n"
+               "якщо n = 0 тоді\n"
+               "повернути 0.\n"
+               "кінець.\n"
+               "повернути глибина з (n - 1).\n"
+               "кінець.\n"
+               "написати глибина з 300.\n",
+               output);
+  REQUIRE(result.status == ngl::core::RunStatus::Error);
+  REQUIRE(output.empty());
+  REQUIRE(result.diagnostics.front().message.find("Забагато вкладених викликів") !=
+          std::string::npos);
+}
+
+TEST_CASE("List element assignment and square root", "[vm]") {
   ngl::core::Engine engine;
   std::ostringstream stream;
   const char *source = R"(нехай елемент це 4.
@@ -2251,7 +2908,7 @@ TEST_CASE("Exact integers beyond ordinary range", "[vm]") {
 }
 #endif
 
-TEST_CASE("Named action arguments and extra math") {
+TEST_CASE("Named action arguments and extra math", "[vm]") {
   ngl::core::Engine engine;
   std::ostringstream stream;
   const char *source = R"(дія площа з шириною та висотою дає
@@ -2315,7 +2972,7 @@ TEST_CASE("Named action arguments and extra math") {
   REQUIRE(low.diagnostics.front().message.find("Нижня межа") != std::string::npos);
 }
 
-TEST_CASE("Record fields, methods and list operations") {
+TEST_CASE("Record fields, methods and list operations", "[vm]") {
   ngl::core::Engine engine;
   const char *source = R"(запис точка має
     дія зсунути з dx та dy дає
@@ -2735,4 +3392,299 @@ TEST_CASE("A record template and its sample agree", "[vm]") {
   const auto hidden = engine.run("запис точка має\nкінець.\nнехай точка це 5.\n", clash);
   REQUIRE(hidden.status == ngl::core::RunStatus::Error);
   REQUIRE(hidden.diagnostics.front().message.find("шаблоном") != std::string::npos);
+}
+
+TEST_CASE("Bytecode rejects a bad stack effect or operand type", "[vm]") {
+  ngl::core::Engine engine;
+  const auto requireCorrupt = [&](const std::string &bytes) {
+    std::ostringstream output;
+    const auto result = engine.runBytecode(bytes, output);
+    REQUIRE(result.status == ngl::core::RunStatus::Error);
+    REQUIRE(output.str().empty());
+    REQUIRE(result.message.find("пошкоджено") != std::string::npos);
+  };
+
+  const auto printed = engine.buildBytecode("написати 1.\n");
+  REQUIRE(printed.status == ngl::core::RunStatus::Ok);
+  ngl::core::BytecodeImage underflow = ngl::core::decodeBytecode(printed.bytes);
+  REQUIRE(underflow.ok);
+  underflow.program.main.code.insert(underflow.program.main.code.begin(),
+                                     ngl::core::Instruction{ngl::core::Op::Pop, 0, 0, 1, 1, {1, 1, 1, 1}});
+  requireCorrupt(ngl::core::encodeBytecode(underflow.program));
+
+  ngl::core::BytecodeImage mismatch = ngl::core::decodeBytecode(printed.bytes);
+  REQUIRE(mismatch.ok);
+  REQUIRE_FALSE(mismatch.program.main.constants.empty());
+  mismatch.program.main.code = {
+    ngl::core::Instruction{ngl::core::Op::Const, 0, 0, 1, 1, {1, 1, 1, 1}},
+    ngl::core::Instruction{ngl::core::Op::JumpIfFalse, 4, 0, 1, 1, {1, 1, 1, 1}},
+    ngl::core::Instruction{ngl::core::Op::Const, 0, 0, 1, 1, {1, 1, 1, 1}},
+    ngl::core::Instruction{ngl::core::Op::Jump, 5, 0, 1, 1, {1, 1, 1, 1}},
+    ngl::core::Instruction{ngl::core::Op::Pop, 0, 0, 1, 1, {1, 1, 1, 1}},
+    ngl::core::Instruction{ngl::core::Op::Halt, 0, 0, 1, 1, {1, 1, 1, 1}},
+  };
+  requireCorrupt(ngl::core::encodeBytecode(mismatch.program));
+
+  const auto called =
+    engine.buildBytecode("дія приклад з x дає\nповернути x.\nкінець.\nнаписати приклад з 1.\n");
+  REQUIRE(called.status == ngl::core::RunStatus::Ok);
+  ngl::core::BytecodeImage arity = ngl::core::decodeBytecode(called.bytes);
+  REQUIRE(arity.ok);
+  bool patchedCall = false;
+  for (ngl::core::Instruction &instruction : arity.program.main.code) {
+    if (instruction.op == ngl::core::Op::Call) {
+      instruction.b = 0;
+      patchedCall = true;
+      break;
+    }
+  }
+  REQUIRE(patchedCall);
+  requireCorrupt(ngl::core::encodeBytecode(arity.program));
+
+  const auto rooted = engine.buildBytecode("написати корінь з 9 та 2.\n");
+  REQUIRE(rooted.status == ngl::core::RunStatus::Ok);
+  ngl::core::BytecodeImage native = ngl::core::decodeBytecode(rooted.bytes);
+  REQUIRE(native.ok);
+  bool patchedNative = false;
+  for (ngl::core::Instruction &instruction : native.program.main.code) {
+    if (instruction.op == ngl::core::Op::CallNative) {
+      instruction.b = 1;
+      patchedNative = true;
+      break;
+    }
+  }
+  REQUIRE(patchedNative);
+  requireCorrupt(ngl::core::encodeBytecode(native.program));
+
+  const auto shaped = engine.buildBytecode("запис точка має\n"
+                                           "дія показати дає\n"
+                                           "повернути 1.\n"
+                                           "кінець.\n"
+                                           "кінець.\n"
+                                           "нехай а це точка.\n"
+                                           "написати показати у а.\n");
+  REQUIRE(shaped.status == ngl::core::RunStatus::Ok);
+  ngl::core::BytecodeImage shape = ngl::core::decodeBytecode(shaped.bytes);
+  REQUIRE(shape.ok);
+  bool patchedShape = false;
+  for (ngl::core::Instruction &instruction : shape.program.main.code) {
+    if (instruction.op == ngl::core::Op::MakeShape) {
+      instruction.b = 99;
+      patchedShape = true;
+      break;
+    }
+  }
+  REQUIRE(patchedShape);
+  requireCorrupt(ngl::core::encodeBytecode(shape.program));
+
+  const auto mapped = engine.buildBytecode("нехай оцінки це словник з «Олена» 12.\n"
+                                           "написати значення «Олена» у оцінки.\n");
+  REQUIRE(mapped.status == ngl::core::RunStatus::Ok);
+  ngl::core::BytecodeImage maps = ngl::core::decodeBytecode(mapped.bytes);
+  REQUIRE(maps.ok);
+  bool patchedMap = false;
+  for (ngl::core::Instruction &instruction : maps.program.main.code) {
+    if (instruction.op == ngl::core::Op::MakeMap) {
+      instruction.a = 99;
+      patchedMap = true;
+      break;
+    }
+  }
+  REQUIRE(patchedMap);
+  requireCorrupt(ngl::core::encodeBytecode(maps.program));
+}
+
+TEST_CASE("Dictionaries store, replace, remove and list keys", "[vm]") {
+  std::string output;
+  auto result = run("нехай оцінки це словник з «Олена» 12 та «Іван» 10.\n"
+                    "написати оцінки.\n"
+                    "написати значення «Олена» у оцінки.\n"
+                    "нехай значення «Олена» у оцінки це 11.\n"
+                    "написати значення «Олена» у оцінки.\n"
+                    "прибрати «Іван» з словника оцінки.\n"
+                    "написати ключі оцінки.\n"
+                    "написати містить ключ «Олена» у оцінки.\n"
+                    "написати містить ключ «Іван» у оцінки.\n"
+                    "написати кількість оцінки.\n"
+                    "написати оцінки.\n",
+                    output);
+  REQUIRE(result.status == ngl::core::RunStatus::Ok);
+  REQUIRE(output == "словник з «Олена» 12 та «Іван» 10\n"
+                    "12\n"
+                    "11\n"
+                    "[Олена]\n"
+                    "так\n"
+                    "ні\n"
+                    "1\n"
+                    "словник з «Олена» 11\n");
+
+  result = run("нехай порожній це словник.\n"
+               "нехай інший це порожній словник.\n"
+               "нехай спільний це порожній.\n"
+               "написати порожній.\n"
+               "написати кількість інший.\n"
+               "нехай значення «а» у порожній це 1.\n"
+               "написати кількість інший.\n"
+               "написати значення «а» у спільний.\n",
+               output);
+  REQUIRE(result.status == ngl::core::RunStatus::Ok);
+  REQUIRE(output == "словник\n0\n0\n1\n");
+}
+
+TEST_CASE("Dictionary keys keep insertion order and last duplicate wins", "[vm]") {
+  std::string output;
+  auto result = run("нехай дані це словник з «б» 2, «а» 1 та «б» 3.\n"
+                    "написати ключі дані.\n"
+                    "написати значення «б» у дані.\n"
+                    "нехай значення 1 у дані це «один».\n"
+                    "нехай значення так у дані це «так».\n"
+                    "нехай значення порожнє у дані це «немає».\n"
+                    "написати ключі дані.\n"
+                    "написати значення 1 у дані, значення так у дані, значення порожнє у дані.\n",
+                    output);
+  REQUIRE(result.status == ngl::core::RunStatus::Ok);
+  REQUIRE(output == "[б, а]\n3\n[б, а, 1, так, порожнє]\nодинтакнемає\n");
+}
+
+TEST_CASE("Dictionaries compare without key order and share mutations", "[vm]") {
+  std::string output;
+  auto result = run("нехай лівий це словник з «а» 1 та «б» 2.\n"
+                    "нехай правий це словник з «б» 2 та «а» 1.\n"
+                    "написати лівий дорівнює правий.\n"
+                    "нехай правий це лівий.\n"
+                    "нехай значення «а» у правий це 9.\n"
+                    "написати значення «а» у лівий.\n"
+                    "написати лівий дорівнює (словник з «а» 9 та «б» 2).\n",
+                    output);
+  REQUIRE(result.status == ngl::core::RunStatus::Ok);
+  REQUIRE(output == "так\n9\nтак\n");
+}
+
+TEST_CASE("Dictionary operations reject missing keys, bad keys and foreign values", "[vm]") {
+  std::string output;
+  for (const auto *source :
+       {"нехай дані це словник.\nнаписати значення «немає» у дані.",
+        "нехай дані це словник.\nприбрати «немає» з словника дані.",
+        "нехай дані це словник.\nнехай значення (список з 1) у дані це 2.",
+        "написати значення «а» у 1.", "написати ключі 1.",
+        "написати містить ключ «а» у 1.",
+        "нехай дані це список з 1.\nнехай значення «а» у дані це 2."}) {
+    const auto result = run(source, output);
+    REQUIRE(result.status == ngl::core::RunStatus::Error);
+    REQUIRE_FALSE(result.diagnostics.empty());
+  }
+  auto result = run("нехай дані це словник.\nнаписати значення «немає» у дані.\n", output);
+  REQUIRE(result.diagnostics.front().message.find("Невідомий ключ") != std::string::npos);
+  result = run("нехай дані це словник.\nнехай значення (список з 1) у дані це 2.\n", output);
+  REQUIRE(result.diagnostics.front().message.find("Ключ словника") != std::string::npos);
+}
+
+TEST_CASE("A dictionary cannot contain itself through values, lists or records", "[vm]") {
+  std::string output;
+  auto result = run("нехай дані це словник.\nнехай значення «себе» у дані це дані.\n", output);
+  REQUIRE(result.status == ngl::core::RunStatus::Error);
+  REQUIRE(result.diagnostics.front().message.find("сам себе") != std::string::npos);
+
+  result = run("нехай дані це словник.\n"
+               "нехай кошик це список з дані.\n"
+               "нехай значення «себе» у дані це кошик.\n",
+               output);
+  REQUIRE(result.status == ngl::core::RunStatus::Error);
+  REQUIRE(result.diagnostics.front().message.find("сам себе") != std::string::npos);
+
+  result = run("нехай дані це словник.\n"
+               "нехай вузол це запис з x дані.\n"
+               "нехай значення «себе» у дані це вузол.\n",
+               output);
+  REQUIRE(result.status == ngl::core::RunStatus::Error);
+  REQUIRE(result.diagnostics.front().message.find("сам себе") != std::string::npos);
+
+  result = run("нехай дані це словник.\n"
+               "нехай кошик це список.\n"
+               "додати дані до списку кошик.\n"
+               "нехай значення «себе» у дані це кошик.\n"
+               "додати кошик до списку кошик.\n",
+               output);
+  REQUIRE(result.status == ngl::core::RunStatus::Error);
+}
+
+TEST_CASE("Record methods named значення still run beside dictionary lookup", "[vm]") {
+  std::string output;
+  const auto result = run("запис альфа має\n"
+                          "    дія значення дає\n"
+                          "        повернути 1.\n"
+                          "    кінець.\n"
+                          "кінець.\n"
+                          "нехай а це альфа.\n"
+                          "написати значення у а.\n"
+                          "нехай оцінки це словник з «Олена» 12.\n"
+                          "написати значення «Олена» у оцінки.\n"
+                          "нехай значення це 5.\n"
+                          "написати значення.\n",
+                          output);
+  REQUIRE(result.status == ngl::core::RunStatus::Ok);
+  REQUIRE(output == "1\n12\n5\n");
+}
+
+TEST_CASE("Dictionary names accept inflected forms and keep REPL state", "[vm]") {
+  std::string output;
+  auto result = run("нехай оцінки це словник з «Олена» 12.\n"
+                    "написати значення «Олена» у оцінках.\n"
+                    "написати кількість оцінок.\n",
+                    output);
+  REQUIRE(result.status == ngl::core::RunStatus::Ok);
+  REQUIRE(output == "12\n1\n");
+
+  ngl::core::Engine engine;
+  ngl::core::Session session;
+  std::ostringstream stream;
+  REQUIRE(engine.evaluate("нехай оцінки це словник з «Олена» 12.", session, stream).status ==
+          ngl::core::RunStatus::Ok);
+  REQUIRE(engine.evaluate("нехай значення «Олена» у оцінки це 11.", session, stream).status ==
+          ngl::core::RunStatus::Ok);
+  REQUIRE(engine.evaluate("значення «Олена» у оцінки.", session, stream).status ==
+          ngl::core::RunStatus::Ok);
+  REQUIRE(stream.str() == "11\n");
+}
+
+TEST_CASE("Dictionaries survive bytecode round-trip and appear in the disassembler", "[vm]") {
+  const std::string source = "нехай оцінки це словник з «Олена» 12.\n"
+                             "нехай значення «Олена» у оцінки це 11.\n"
+                             "написати значення «Олена» у оцінки.\n"
+                             "написати ключі оцінки.\n"
+                             "написати містить ключ «Олена» у оцінки.\n"
+                             "прибрати «Олена» з словника оцінки.\n";
+  ngl::core::Engine engine;
+  std::ostringstream listing;
+  REQUIRE(engine.disassemble(source, listing).status == ngl::core::RunStatus::Ok);
+  REQUIRE(listing.str().find("MAKE_MAP") != std::string::npos);
+  REQUIRE(listing.str().find("MAP_GET") != std::string::npos);
+  REQUIRE(listing.str().find("MAP_SET") != std::string::npos);
+  REQUIRE(listing.str().find("MAP_KEYS") != std::string::npos);
+  REQUIRE(listing.str().find("MAP_HAS") != std::string::npos);
+  REQUIRE(listing.str().find("MAP_REMOVE") != std::string::npos);
+
+  const auto built = engine.buildBytecode(source);
+  REQUIRE(built.status == ngl::core::RunStatus::Ok);
+  std::ostringstream fromSource;
+  std::ostringstream fromImage;
+  REQUIRE(engine.run(source, fromSource).status == ngl::core::RunStatus::Ok);
+  REQUIRE(engine.runBytecode(built.bytes, fromImage).status == ngl::core::RunStatus::Ok);
+  REQUIRE(fromImage.str() == fromSource.str());
+  REQUIRE(fromImage.str() == "11\n[Олена]\nтак\n");
+
+  const auto formatted = engine.format(source);
+  REQUIRE(formatted.status == ngl::core::RunStatus::Ok);
+  std::ostringstream afterFormat;
+  REQUIRE(engine.run(formatted.text, afterFormat).status == ngl::core::RunStatus::Ok);
+  REQUIRE(afterFormat.str() == fromSource.str());
+}
+
+TEST_CASE("List contains still works beside dictionary key checks", "[vm]") {
+  std::string output;
+  const auto result = run("написати містить 2 у список з 1 та 2.\n"
+                          "написати містить ключ 2 у словник з 2 «два».\n",
+                          output);
+  REQUIRE(result.status == ngl::core::RunStatus::Ok);
+  REQUIRE(output == "так\nтак\n");
 }

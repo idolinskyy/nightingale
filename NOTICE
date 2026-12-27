@@ -1,4 +1,4 @@
-Соловей (nightingale) 0.2
+Соловей (nightingale) 0.3
 Copyright (C) 2026 Ihor Dolinskyi
 
 Програма вільна: її можна поширювати і змінювати за умовами GNU General Public
@@ -23,10 +23,13 @@ GMP
 
 Hunspell 1.7
     Необов'язковий розбір українських форм імен. Якщо під час конфігурування
-    знайдено бібліотеку та пару uk_UA.aff і uk_UA.dic, шляхи до цих файлів
-    записуються у бінарник. Самі словники у пакунок не входять: на цільовій
-    системі вони мають лежати за тими самими шляхами, інакше лишаються лише
-    закінчення зі списку в програмі.
+    знайдено бібліотеку Hunspell, програма лінкується з нею. Словник
+    uk_UA.aff і uk_UA.dic шукається під час запуску: змінні
+    NIGHTINGALE_HUNSPELL_AFF і NIGHTINGALE_HUNSPELL_DIC, файли поруч із
+    програмою, /usr/share/hunspell, /usr/local/share/hunspell,
+    /usr/share/myspell/dicts, і лише потім шлях, знайдений під час
+    конфігурування. Самі словники у пакунок не входять. Якщо словника немає,
+    лишаються закінчення зі списку в програмі.
     Hunspell поширюється на умовах MPL 1.1 / GPL 2.0 / LGPL 2.1.
     Текст пакунка Debian: /usr/share/doc/libhunspell-1.7-0/copyright.
 
@@ -47,7 +50,7 @@ Qt 6 (Widgets, Concurrent, Svg)
     Цей файл входить у пакунки поруч із програмою.
 
 Catch2
-    Лише збірка тестів. У бінарники, .deb і AppImage версії 0.2 Catch2 не
+    Лише збірка тестів. У бінарники, .deb і AppImage версії 0.3 Catch2 не
     входить. Ліцензія Boost Software License 1.0:
     https://github.com/catchorg/Catch2/blob/devel/LICENSE.txt
 

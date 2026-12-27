@@ -92,8 +92,9 @@ size=$(du -sk "$stage" | awk '{print $1}')
   echo " Команда nightingale, редактор nightingale-gui і мовний сервер nightingale-lsp."
   echo " Редактор містить довідку мови. Пакунок зібрано для Linux $arch."
   echo " Бібліотеки Qt лежать у /opt/nightingale. zlib, Hunspell і графічні"
-  echo " бібліотеки системи беруться з залежностей. Словник uk_UA має лежати"
-  echo " за шляхом, який було знайдено під час цієї збірки."
+  echo " бібліотеки системи беруться з залежностей. Словник hunspell-uk лише"
+  echo " рекомендований: під час запуску програма шукає uk_UA у стандартних"
+  echo " каталогах тієї системи, де її запустили."
 } > "$stage/DEBIAN/control"
 
 mkdir -p "$(dirname -- "$outfile")"

@@ -355,7 +355,7 @@ private:
       return statement;
     }
     if (check(TokenKind::Add) || (check(TokenKind::Remove) && startsExpression(next().kind))) {
-      return parseListChange();
+      return parseChange();
     }
     if (check(TokenKind::If)) {
       return parseIf();
@@ -479,6 +479,10 @@ private:
     if (isName() && nounKey(peek().text) == nounKey("поле") && next().kind != TokenKind::Is) {
       return parseRecordSet(start);
     }
+    if (isName() && lowerUtf8(peek().text) == "значення" && next().kind != TokenKind::Is &&
+        lowerUtf8(next().text) != "у" && lowerUtf8(next().text) != "в") {
+      return parseMapSet(start);
+    }
     if (!isName()) {
       errorAt(peek(), "Очікувалося ім'я.");
       return nullptr;
@@ -502,7 +506,29 @@ private:
     return statement;
   }
 
-  StmtPtr parseListChange() {
+  StmtPtr parseMapSet(const Token &start) {
+    advance();
+    auto statement = std::make_unique<Stmt>();
+    statement->kind = StmtKind::MapSet;
+    statement->line = start.line;
+    statement->column = start.column;
+    const bool outerMethod = allowMethod_;
+    allowMethod_ = false;
+    statement->expr3 = parseExpression();
+    allowMethod_ = outerMethod;
+    if (!isInWord()) {
+      errorAt(peek(), "Очікувалося «у» перед словником.");
+    } else {
+      advance();
+    }
+    statement->expr2 = parseExpression();
+    expect(TokenKind::Is);
+    statement->expr = parseExpression();
+    expect(TokenKind::Period);
+    return statement;
+  }
+
+  StmtPtr parseChange() {
     const Token start = advance();
     auto statement = std::make_unique<Stmt>();
     statement->kind = start.kind == TokenKind::Add ? StmtKind::ListAppend : StmtKind::ListRemove;
@@ -510,8 +536,17 @@ private:
     statement->column = start.column;
     statement->expr = parseExpression();
     expect(start.kind == TokenKind::Add ? TokenKind::To : TokenKind::With);
+    if (start.kind == TokenKind::Remove && check(TokenKind::Identifier) &&
+        lowerUtf8(peek().text) == "словника") {
+      statement->kind = StmtKind::MapRemove;
+      advance();
+      statement->expr2 = parseExpression();
+      expect(TokenKind::Period);
+      return statement;
+    }
     if (!check(TokenKind::Identifier) || lowerUtf8(peek().text) != "списку") {
-      errorAt(peek(), "Очікувалося «списку».");
+      errorAt(peek(), start.kind == TokenKind::Remove ? "Очікувалося «списку» або «словника»."
+                                                      : "Очікувалося «списку».");
     } else {
       advance();
     }
@@ -808,6 +843,14 @@ private:
         advance();
         return makeExpr(ExprKind::Record, name);
       }
+      if (folded == "порожній" && check(TokenKind::Identifier) &&
+          lowerUtf8(peek().text) == "словник") {
+        advance();
+        auto empty = makeExpr(ExprKind::Map, name);
+        empty->flag = true;
+        empty->text = "словник";
+        return empty;
+      }
       if (folded == "прочитати" && check(TokenKind::Identifier) &&
           lowerUtf8(peek().text) == "файл") {
         advance();
@@ -823,6 +866,25 @@ private:
         }
         call->kids.push_back(parsePrecedence(static_cast<Prec>(precValue(Prec::Product) + 1)));
         return call;
+      }
+      if (lowerUtf8(name.text) == "значення" && startsExpression() && !isInWord()) {
+        auto value = makeExpr(ExprKind::MapValue, name);
+        const bool outerMethod = allowMethod_;
+        allowMethod_ = false;
+        value->kids.push_back(parseExpression());
+        allowMethod_ = outerMethod;
+        if (!isInWord()) {
+          errorAt(peek(), "Очікувалося «у» перед словником.");
+          return value;
+        }
+        advance();
+        value->kids.push_back(parsePrecedence(static_cast<Prec>(precValue(Prec::Product) + 1)));
+        return value;
+      }
+      if (lowerUtf8(name.text) == "ключі" && startsExpression()) {
+        auto keys = makeExpr(ExprKind::MapKeys, name);
+        keys->kids.push_back(parsePrecedence(static_cast<Prec>(precValue(Prec::Product) + 1)));
+        return keys;
       }
       if (nounKey(name.text) == nounKey("поле") && isName() && current_ + 1 < tokens_.size() &&
           tokens_[current_ + 1].kind == TokenKind::Identifier &&
@@ -842,6 +904,9 @@ private:
         }
         return record;
       }
+      if (folded == "словник" && check(TokenKind::With)) {
+        return parseMap(name);
+      }
       if (ExprPtr listed = parseListOperation(name)) {
         return listed;
       }
@@ -859,6 +924,11 @@ private:
         auto record = makeExpr(ExprKind::Record, name);
         record->flag = true;
         return record;
+      }
+      if (folded == "словник") {
+        auto map = makeExpr(ExprKind::Map, name);
+        map->flag = true;
+        return map;
       }
       if (folded == "літера" && startsExpression()) {
         auto character = makeExpr(ExprKind::Character, name);
@@ -953,6 +1023,14 @@ private:
     const bool find = folded == "знайти";
     const bool index = folded == "номер";
     const bool contains = folded == "містить";
+    if (contains && check(TokenKind::Identifier) && lowerUtf8(peek().text) == "ключ") {
+      advance();
+      auto has = makeExpr(ExprKind::MapHas, name);
+      has->kids.push_back(parseExpression());
+      expectInWord();
+      has->kids.push_back(parseExpression());
+      return has;
+    }
     if (!filter && !sort && !map && !reverse && !concat && !unique && !fold && !every && !some &&
         !find && !index && !contains) {
       return nullptr;
@@ -1056,6 +1134,35 @@ private:
       parseCallArgument(*method, named, positional);
     }
     return method;
+  }
+
+  ExprPtr parseMap(const Token &start) {
+    advance();
+    auto map = makeExpr(ExprKind::Map, start);
+    if (!startsExpression()) {
+      errorAt(peek(), "Очікувався ключ словника.");
+      return map;
+    }
+    map->kids.push_back(parseExpression());
+    if (!startsExpression()) {
+      errorAt(peek(), "Очікувалося значення словника.");
+      return map;
+    }
+    map->kids.push_back(parseExpression());
+    while (check(TokenKind::Comma) || check(TokenKind::AndAlso)) {
+      advance();
+      if (!startsExpression()) {
+        errorAt(peek(), "Очікувався ключ словника.");
+        return map;
+      }
+      map->kids.push_back(parseExpression());
+      if (!startsExpression()) {
+        errorAt(peek(), "Очікувалося значення словника.");
+        return map;
+      }
+      map->kids.push_back(parseExpression());
+    }
+    return map;
   }
 
   ExprPtr parseRecord(const Token &start) {
@@ -1236,6 +1343,17 @@ void dumpStmt(const Stmt &statement, std::string &out, int indent) {
     break;
   case StmtKind::RecordSet:
     out += "нехай поле " + statement.name + "\n";
+    dumpExpr(statement.expr.get(), out, indent + 2);
+    dumpExpr(statement.expr2.get(), out, indent + 2);
+    break;
+  case StmtKind::MapSet:
+    out += "нехай значення\n";
+    dumpExpr(statement.expr3.get(), out, indent + 2);
+    dumpExpr(statement.expr2.get(), out, indent + 2);
+    dumpExpr(statement.expr.get(), out, indent + 2);
+    break;
+  case StmtKind::MapRemove:
+    out += "прибрати зі словника\n";
     dumpExpr(statement.expr.get(), out, indent + 2);
     dumpExpr(statement.expr2.get(), out, indent + 2);
     break;
@@ -1433,6 +1551,28 @@ void dumpExpr(const Expr *expr, std::string &out, int indent) {
     break;
   case ExprKind::ListOp:
     out += "список " + expr->text + "\n";
+    for (const auto &kid : expr->kids) {
+      dumpExpr(kid.get(), out, indent + 2);
+    }
+    break;
+  case ExprKind::Map:
+    out += "словник\n";
+    for (const auto &kid : expr->kids) {
+      dumpExpr(kid.get(), out, indent + 2);
+    }
+    break;
+  case ExprKind::MapValue:
+    out += "значення\n";
+    for (const auto &kid : expr->kids) {
+      dumpExpr(kid.get(), out, indent + 2);
+    }
+    break;
+  case ExprKind::MapKeys:
+    out += "ключі\n";
+    dumpExpr(expr->kids.empty() ? nullptr : expr->kids.front().get(), out, indent + 2);
+    break;
+  case ExprKind::MapHas:
+    out += "містить ключ\n";
     for (const auto &kid : expr->kids) {
       dumpExpr(kid.get(), out, indent + 2);
     }

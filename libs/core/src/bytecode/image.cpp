@@ -178,7 +178,7 @@ public:
   Instruction instruction() {
     Instruction value;
     const std::uint8_t op = u8();
-    if (!failed_ && op > static_cast<std::uint8_t>(Op::RejectZero)) {
+    if (!failed_ && op > static_cast<std::uint8_t>(Op::MapHas)) {
       fail("Файл байткоду пошкоджено.");
     }
     value.op = static_cast<Op>(op);
@@ -299,6 +299,142 @@ BytecodeImage readProgram(Reader &reader, bool expectEnd) {
   }
   image.ok = true;
   return image;
+}
+
+[[nodiscard]] bool chunkJumpsInRange(const Chunk &chunk) {
+  for (const Instruction &instruction : chunk.code) {
+    if ((instruction.op == Op::Jump || instruction.op == Op::JumpIfFalse) &&
+        instruction.a > chunk.code.size()) {
+      return false;
+    }
+  }
+  return true;
+}
+
+[[nodiscard]] bool programJumpsInRange(const CompiledProgram &program) {
+  if (!chunkJumpsInRange(program.main)) {
+    return false;
+  }
+  for (const CompiledFunction &function : program.functions) {
+    if (!chunkJumpsInRange(function.chunk)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+[[nodiscard]] bool chunkLocalsInRange(const Chunk &chunk, std::uint32_t localCount) {
+  for (const Instruction &instruction : chunk.code) {
+    if ((instruction.op == Op::LoadLocal || instruction.op == Op::StoreLocal) &&
+        instruction.a >= localCount) {
+      return false;
+    }
+  }
+  return true;
+}
+
+[[nodiscard]] bool programLocalsInRange(const CompiledProgram &program) {
+  std::vector<char> methods(program.functions.size(), 0);
+  for (const RecordShape &shape : program.shapes) {
+    for (const MethodRef &method : shape.methods) {
+      if (method.function >= program.functions.size()) {
+        return false;
+      }
+      methods[method.function] = 1;
+    }
+  }
+  for (std::size_t index = 0; index < program.functions.size(); ++index) {
+    const CompiledFunction &function = program.functions[index];
+    if (function.arity < 0) {
+      return false;
+    }
+    const auto arity = static_cast<std::uint32_t>(function.arity);
+    const std::uint32_t reserved = methods[index] != 0 ? 1u : 0u;
+    if (arity > kMaxCount || function.localCount > kMaxCount || arity > kMaxCount - reserved ||
+        function.localCount < arity + reserved ||
+        !chunkLocalsInRange(function.chunk, function.localCount)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+[[nodiscard]] bool chunkOperandsInRange(const Chunk &chunk, const CompiledProgram &program) {
+  for (const Instruction &instruction : chunk.code) {
+    switch (instruction.op) {
+    case Op::Const:
+      if (instruction.a >= chunk.constants.size()) {
+        return false;
+      }
+      break;
+    case Op::LoadGlobal:
+    case Op::StoreGlobal:
+      if (instruction.a >= program.globalNames.size()) {
+        return false;
+      }
+      break;
+    case Op::Call:
+      if (instruction.a >= program.functions.size()) {
+        return false;
+      }
+      break;
+    case Op::CallNative:
+      if (instruction.a > static_cast<std::uint32_t>(NativeId::Percent)) {
+        return false;
+      }
+      break;
+    case Op::MakeList:
+    case Op::MakeMap:
+      if (instruction.a > kMaxCount) {
+        return false;
+      }
+      break;
+    case Op::MakeRecord:
+    case Op::MakeShape:
+      if (instruction.a >= chunk.recordFields.size()) {
+        return false;
+      }
+      break;
+    case Op::RecordField:
+    case Op::RecordSet:
+      if (instruction.a >= chunk.fieldReferences.size()) {
+        return false;
+      }
+      break;
+    case Op::CallMethod:
+      if (instruction.a >= program.methodNames.size()) {
+        return false;
+      }
+      break;
+    default:
+      break;
+    }
+  }
+  return true;
+}
+
+[[nodiscard]] bool programOperandsInRange(const CompiledProgram &program) {
+  if (!chunkOperandsInRange(program.main, program)) {
+    return false;
+  }
+  for (const CompiledFunction &function : program.functions) {
+    if (!chunkOperandsInRange(function.chunk, program)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+void rejectInvalidImage(BytecodeImage &image) {
+  if (!image.ok) {
+    return;
+  }
+  if (!programJumpsInRange(image.program) || !programLocalsInRange(image.program) ||
+      !programOperandsInRange(image.program) || !programVerified(image.program)) {
+    image.ok = false;
+    image.program = {};
+    image.message = "Файл байткоду пошкоджено.";
+  }
 }
 
 void readShapes(Reader &reader, CompiledProgram &program) {
@@ -425,8 +561,12 @@ std::string encodeBytecode(const CompiledProgram &program) {
     writer.u8(static_cast<std::uint8_t>(byte));
   }
   if (!program.shapes.empty()) {
+    const std::string payload = encodePayload(program);
+    if (payload.size() > kMaxPayload) {
+      return {};
+    }
     writer.u32(kBytecodeShapeVersion);
-    writer.raw(encodePayload(program));
+    writer.raw(payload);
     writer.u32(static_cast<std::uint32_t>(program.methodNames.size()));
     for (const FieldName &name : program.methodNames) {
       writer.field(name);
@@ -442,9 +582,16 @@ std::string encodeBytecode(const CompiledProgram &program) {
         writer.u32(method.function);
       }
     }
-    return writer.take();
+    const std::string encoded = writer.take();
+    if (encoded.size() > 8 + kMaxPayload) {
+      return {};
+    }
+    return encoded;
   }
   const std::string payload = encodePayload(program);
+  if (payload.size() > kMaxPayload) {
+    return {};
+  }
   const std::string compressed = compressPayload(payload);
   if (!compressed.empty() && compressed.size() + sizeof(std::uint32_t) < payload.size()) {
     writer.u32(kBytecodeCompressedVersion);
@@ -480,7 +627,13 @@ BytecodeImage decodeBytecode(std::string_view bytes) {
       return image;
     }
     Reader reader(payload);
-    return readProgram(reader, true);
+    BytecodeImage decoded = readProgram(reader, true);
+    rejectInvalidImage(decoded);
+    return decoded;
+  }
+  if (bytes.size() > 8 + kMaxPayload && version != kBytecodeCompressedVersion) {
+    image.message = "Файл байткоду пошкоджено.";
+    return image;
   }
   if (version == kBytecodeShapeVersion) {
     Reader reader(bytes.substr(8));
@@ -494,6 +647,7 @@ BytecodeImage decodeBytecode(std::string_view bytes) {
       shaped.program = {};
       shaped.message = reader.ok() ? "Файл байткоду пошкоджено." : reader.message();
     }
+    rejectInvalidImage(shaped);
     return shaped;
   }
   if (version != kBytecodeVersion) {
@@ -503,8 +657,14 @@ BytecodeImage decodeBytecode(std::string_view bytes) {
                     std::to_string(kBytecodeShapeVersion) + ".";
     return image;
   }
+  if (bytes.size() > 8 + kMaxPayload) {
+    image.message = "Файл байткоду пошкоджено.";
+    return image;
+  }
   Reader reader(bytes.substr(8));
-  return readProgram(reader, true);
+  BytecodeImage decoded = readProgram(reader, true);
+  rejectInvalidImage(decoded);
+  return decoded;
 }
 
 } // namespace ngl::core

@@ -144,13 +144,21 @@ TEST_CASE("Code editor underlines source spans using Unicode code point columns"
   editor.setPlainText(QStringLiteral("🙂abc\nрядок"));
   const ngl::core::Diagnostic diagnostic{"помилка", 1, 2, {1, 2, 1, 4}};
   editor.setDiagnostics({diagnostic});
-  REQUIRE(editor.extraSelections().size() == 1);
-  REQUIRE(editor.extraSelections().front().cursor.selectedText() == QStringLiteral("ab"));
-  REQUIRE(editor.extraSelections().front().format.underlineStyle() ==
-          QTextCharFormat::WaveUnderline);
+  QTextEdit::ExtraSelection underlined;
+  bool foundUnderline = false;
+  for (const QTextEdit::ExtraSelection &selection : editor.extraSelections()) {
+    if (selection.format.underlineStyle() == QTextCharFormat::WaveUnderline) {
+      underlined = selection;
+      foundUnderline = true;
+    }
+  }
+  REQUIRE(foundUnderline);
+  REQUIRE(underlined.cursor.selectedText() == QStringLiteral("ab"));
   REQUIRE(editor.sourcePosition(2, 3) == 8);
   editor.setDiagnostics({});
-  REQUIRE(editor.extraSelections().empty());
+  for (const QTextEdit::ExtraSelection &selection : editor.extraSelections()) {
+    REQUIRE(selection.format.underlineStyle() != QTextCharFormat::WaveUnderline);
+  }
   REQUIRE(editor.findChild<QWidget *>(QStringLiteral("lineNumberArea")) != nullptr);
   const int initialWidth = editor.lineNumberAreaWidth();
   editor.setPlainText(QStringLiteral("1\n2\n3\n4\n5\n6\n7\n8\n9\n10"));
@@ -586,7 +594,10 @@ TEST_CASE("Debug pause highlights the current source line", "[gui]") {
   REQUIRE(band != base);
   REQUIRE(contrastRatio(editor.palette().color(QPalette::Text), band) >= 4.5);
   editor.setDebugLine(0);
-  REQUIRE(editor.extraSelections().isEmpty());
+  REQUIRE(editor.debugLine() == 0);
+  for (const QTextEdit::ExtraSelection &selection : editor.extraSelections()) {
+    REQUIRE(selection.format.background().color() != band);
+  }
 }
 
 TEST_CASE("Open dialog lists Nightingale sources with the Cyrillic suffix", "[gui]") {
@@ -629,8 +640,15 @@ TEST_CASE("Language help opens a topic for the word under the cursor", "[gui]") 
   help.copyExample(0);
   REQUIRE(QGuiApplication::clipboard()->text() == help.exampleSource(0));
   REQUIRE(help.pageText().contains(QStringLiteral("Ctrl+Пробіл")));
+  REQUIRE(help.pageText().contains(QStringLiteral("Шлях виходить за межі теки програми")));
+  REQUIRE(help.pageText().contains(QStringLiteral("16 МіБ")));
+  REQUIRE(help.pageText().contains(QStringLiteral("1 000 000")));
+  REQUIRE(help.pageText().contains(QStringLiteral("256 вкладених викликів")));
+  REQUIRE(help.pageText().contains(QStringLiteral("100 000 відрізків")));
+  REQUIRE(help.pageText().contains(QStringLiteral("64 МіБ")));
   help.showTopic(QStringLiteral("нехай"));
-  REQUIRE(help.currentTopic() == QStringLiteral("let"));
+  REQUIRE(help.currentTopic() == QStringLiteral("cat-нехай"));
+  REQUIRE(help.pageText().contains(QStringLiteral("Дає імені значення")));
   help.showTopic(QStringLiteral(">="));
   REQUIRE(help.currentTopic() == QStringLiteral("operators"));
   help.showTopic(QString());

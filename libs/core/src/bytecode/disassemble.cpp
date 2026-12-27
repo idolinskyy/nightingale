@@ -111,6 +111,18 @@ namespace {
     return "EXPECT_BOOL";
   case Op::RejectZero:
     return "REJECT_ZERO";
+  case Op::MakeMap:
+    return "MAKE_MAP";
+  case Op::MapGet:
+    return "MAP_GET";
+  case Op::MapSet:
+    return "MAP_SET";
+  case Op::MapRemove:
+    return "MAP_REMOVE";
+  case Op::MapKeys:
+    return "MAP_KEYS";
+  case Op::MapHas:
+    return "MAP_HAS";
   }
   return "OP";
 }

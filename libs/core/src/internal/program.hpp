@@ -66,6 +66,12 @@ enum class Op : std::uint8_t {
   ListSome,
   ExpectBool,
   RejectZero,
+  MakeMap,
+  MapGet,
+  MapSet,
+  MapRemove,
+  MapKeys,
+  MapHas,
 };
 
 enum class NativeId : std::uint32_t {
@@ -211,9 +217,10 @@ struct CompiledProgram {
   std::vector<RecordShape> shapes;
 };
 
-enum class ValueKind { Empty, Bool, Number, Whole, String, List, Record };
+enum class ValueKind { Empty, Bool, Number, Whole, String, List, Record, Map };
 
 struct Record;
+struct Map;
 
 struct Value {
   ValueKind kind = ValueKind::Empty;
@@ -222,6 +229,7 @@ struct Value {
   std::string text;
   std::shared_ptr<std::vector<Value>> list;
   std::shared_ptr<Record> record;
+  std::shared_ptr<Map> map;
 };
 
 struct Record {
@@ -231,6 +239,11 @@ struct Record {
   std::unordered_map<std::uint32_t, std::size_t> keys;
   std::unordered_map<std::uint32_t, std::size_t> stems;
   std::uint32_t shape = kNoShape;
+};
+
+struct Map {
+  std::vector<Value> keys;
+  std::vector<Value> values;
 };
 
 [[nodiscard]] inline std::string showNumber(double number) {
@@ -255,6 +268,8 @@ struct Record {
     return "список";
   case ValueKind::Record:
     return "запис";
+  case ValueKind::Map:
+    return "словник";
   }
   return "значення";
 }

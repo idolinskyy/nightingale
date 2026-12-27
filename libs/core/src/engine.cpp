@@ -18,6 +18,7 @@ struct Session::State {
   std::vector<RecordShape> shapes;
   std::vector<FieldName> methodNames;
   std::vector<Value> globals;
+  std::vector<bool> globalInitialized;
   std::string buffer;
 };
 
@@ -262,15 +263,20 @@ RunResult Engine::evaluate(std::string_view line, Session &session, std::ostream
   if (state.globals.size() < compiled.program.globalNames.size()) {
     state.globals.resize(compiled.program.globalNames.size());
   }
-  RunResult result =
-    fromExec(execute(compiled.program, state.globals, output, input, stop, drawing));
+  if (state.globalInitialized.size() < state.globals.size()) {
+    state.globalInitialized.resize(state.globals.size(), false);
+  }
+  RunResult result = fromExec(execute(compiled.program, state.globals, output, input, stop, drawing,
+                                      &state.globalInitialized));
   state.functions = compiled.program.functions;
   state.globalNames = compiled.program.globalNames;
   state.globals.resize(state.globalNames.size());
+  state.globalInitialized.resize(state.globalNames.size());
   while (!state.globalNames.empty() && !state.globalNames.back().empty() &&
          state.globalNames.back().front() == '$') {
     state.globalNames.pop_back();
     state.globals.pop_back();
+    state.globalInitialized.pop_back();
   }
   state.fieldSymbols = compiled.program.fieldSymbols;
   state.shapes = compiled.program.shapes;
@@ -302,6 +308,11 @@ BytecodeResult Engine::buildBytecode(std::string_view source, std::string_view e
     return result;
   }
   result.bytes = encodeBytecode(compiled.program);
+  if (result.bytes.empty()) {
+    result.status = RunStatus::Error;
+    result.message = "Зібраний файл завеликий.";
+    return result;
+  }
   result.status = RunStatus::Ok;
   return result;
 }

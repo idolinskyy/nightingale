@@ -10,7 +10,11 @@
 #include <string>
 #include <vector>
 
+#include <chrono>
+#include <thread>
+
 #include <poll.h>
+#include <signal.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -162,6 +166,9 @@ TEST_CASE("Command checks, formats, and keeps debugger input apart", "[cli]") {
   const auto assembled = runCommand({"--зібрати", program.string()}, "");
   REQUIRE(assembled.code == 0);
   const auto image = std::filesystem::path(program.string() + "б");
+  const auto ranImage = runCommand({image.string()}, "");
+  REQUIRE(ranImage.code == 0);
+  REQUIRE(ranImage.output == "7\n");
   const auto imageDebug = runCommand({"--налагоджувати", image.string()}, "крок\nзупинити\n");
   REQUIRE(imageDebug.code == 1);
   REQUIRE(imageDebug.output.find("Пауза:") != std::string::npos);
@@ -173,6 +180,7 @@ TEST_CASE("Command checks, formats, and keeps debugger input apart", "[cli]") {
   REQUIRE(help.output.find("гортають історію") != std::string::npos);
   REQUIRE(help.output.find("точка N") != std::string::npos);
   REQUIRE(help.output.find("Tab") != std::string::npos);
+  REQUIRE(help.output.find("теці програми") != std::string::npos);
 
   const std::string state = root.string();
   struct StateGuard {
@@ -210,6 +218,127 @@ TEST_CASE("Command checks, formats, and keeps debugger input apart", "[cli]") {
   REQUIRE(commands.output.find("Виконувати до рядка 2.") != std::string::npos);
   REQUIRE(commands.output.find("рядок 2") != std::string::npos);
   REQUIRE(commands.output.find("7\n") != std::string::npos);
+
+  const auto outsider = std::filesystem::temp_directory_path() /
+                        ("nightingale-cli-out-" + std::to_string(static_cast<long long>(::getpid())));
+  std::filesystem::remove_all(outsider);
+  std::filesystem::create_directories(outsider);
+  writeFile(outsider / "секрет.txt", "LEAK\n");
+  writeFile(program, "написати прочитати файл з «" + (outsider / "секрет.txt").string() + "».\n");
+  const auto escaped = runCommand({program.string()}, "");
+  REQUIRE(escaped.code == 1);
+  REQUIRE(escaped.output.empty());
+  REQUIRE(escaped.error.find("межі теки програми") != std::string::npos);
+
+  std::filesystem::remove_all(outsider);
+  std::filesystem::remove_all(root);
+}
+
+TEST_CASE("Command reports version, listing, and missing files", "[cli]") {
+  REQUIRE(std::string(NIGHTINGALE_CLI_PATH).size() > 0);
+  const auto root = std::filesystem::temp_directory_path() /
+                    ("nightingale-cli-flags-" + std::to_string(static_cast<long long>(::getpid())));
+  std::filesystem::remove_all(root);
+  std::filesystem::create_directories(root);
+  const auto program = root / "програма.слв";
+  writeFile(program, "написати 1.\n");
+
+  const auto version = runCommand({"--версія"}, "");
+  REQUIRE(version.code == 0);
+  REQUIRE(version.output.find("Соловей 0.3.0") != std::string::npos);
+  REQUIRE(version.error.empty());
+
+  const auto english = runCommand({"--version"}, "");
+  REQUIRE(english.code == 0);
+  REQUIRE(english.output == version.output);
+
+  const auto listing = runCommand({"--розібрати", program.string()}, "");
+  REQUIRE(listing.code == 0);
+  REQUIRE(listing.output.find("CONST") != std::string::npos);
+  REQUIRE(listing.error.empty());
+
+  const auto assembled = runCommand({"--зібрати", program.string()}, "");
+  REQUIRE(assembled.code == 0);
+  const auto image = std::filesystem::path(program.string() + "б");
+  const auto imageListing = runCommand({"--розібрати", image.string()}, "");
+  REQUIRE(imageListing.code == 0);
+  REQUIRE(imageListing.output == listing.output);
+
+  const auto missing = runCommand({(root / "немає.слв").string()}, "");
+  REQUIRE(missing.code == 1);
+  REQUIRE(missing.output.empty());
+  REQUIRE(missing.error.find("Не вдалося відкрити файл") != std::string::npos);
+
+  const auto noAssemble = runCommand({"--зібрати"}, "");
+  REQUIRE(noAssemble.code == 1);
+  REQUIRE(noAssemble.error.find("Після --зібрати потрібен файл") != std::string::npos);
+
+  const auto noListing = runCommand({"--розібрати"}, "");
+  REQUIRE(noListing.code == 1);
+  REQUIRE(noListing.error.find("Після --розібрати потрібен файл") != std::string::npos);
+
+  const auto unknown = runCommand({"--немає", program.string()}, "");
+  REQUIRE(unknown.code == 1);
+
+  std::filesystem::remove_all(root);
+}
+
+TEST_CASE("Command stops an infinite loop on interrupt", "[cli]") {
+  REQUIRE(std::string(NIGHTINGALE_CLI_PATH).size() > 0);
+  const auto root = std::filesystem::temp_directory_path() /
+                    ("nightingale-cli-stop-" + std::to_string(static_cast<long long>(::getpid())));
+  std::filesystem::remove_all(root);
+  std::filesystem::create_directories(root);
+  const auto program = root / "цикл.слв";
+  writeFile(program, "поки так\n  нехай x це 1.\nкінець.\n");
+
+  int errPipe[2] = {-1, -1};
+  REQUIRE(pipe(errPipe) == 0);
+  const pid_t pid = fork();
+  REQUIRE(pid >= 0);
+  if (pid == 0) {
+    dup2(errPipe[1], STDERR_FILENO);
+    close(errPipe[0]);
+    close(errPipe[1]);
+    execl(NIGHTINGALE_CLI_PATH, "nightingale", program.string().c_str(), nullptr);
+    _exit(127);
+  }
+  close(errPipe[1]);
+  std::this_thread::sleep_for(std::chrono::milliseconds(200));
+  REQUIRE(kill(pid, SIGINT) == 0);
+
+  int status = 0;
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+  pid_t waited = 0;
+  while (std::chrono::steady_clock::now() < deadline) {
+    waited = waitpid(pid, &status, WNOHANG);
+    if (waited == pid) {
+      break;
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+  }
+  if (waited != pid) {
+    kill(pid, SIGKILL);
+    waitpid(pid, &status, 0);
+    close(errPipe[0]);
+    FAIL("Нескінченний цикл не зупинився після SIGINT.");
+  }
+  std::string error;
+  char buffer[256];
+  while (true) {
+    const ssize_t got = read(errPipe[0], buffer, sizeof(buffer));
+    if (got <= 0) {
+      break;
+    }
+    error.append(buffer, static_cast<std::size_t>(got));
+  }
+  close(errPipe[0]);
+  REQUIRE(WIFEXITED(status));
+  REQUIRE(WEXITSTATUS(status) == 1);
+  REQUIRE(error.find("Зупинено.") != std::string::npos);
+
+  const auto help = runCommand({"--допомога"}, "");
+  REQUIRE(help.output.find("Ctrl+C") != std::string::npos);
 
   std::filesystem::remove_all(root);
 }

@@ -1197,7 +1197,16 @@ private:
     const std::filesystem::path base = currentOrigin_.empty()
                                          ? std::filesystem::current_path()
                                          : std::filesystem::path(currentOrigin_).parent_path();
-    const std::string path = canonicalFilePath((base / statement.name).string());
+    const std::filesystem::path requested = std::filesystem::path(statement.name).is_absolute()
+                                              ? std::filesystem::path(statement.name)
+                                              : base / statement.name;
+    const auto confined = confinedPath(entryPath_, requested.string());
+    if (!confined) {
+      fail(statement.line, statement.column,
+           "Шлях «" + statement.name + "» виходить за межі теки програми.");
+      return;
+    }
+    const std::string path = *confined;
     if (std::find(includeStack_.begin(), includeStack_.end(), path) != includeStack_.end()) {
       std::string chain;
       for (const std::string &item : includeStack_) {
@@ -1317,6 +1326,17 @@ private:
       compileExpr(statement.expr2.get());
       emit(Op::RecordSet, internFieldReference(statement.name), 0, statement.line,
            statement.column);
+      break;
+    case StmtKind::MapSet:
+      compileExpr(statement.expr.get());
+      compileExpr(statement.expr3.get());
+      compileExpr(statement.expr2.get());
+      emit(Op::MapSet, 0, 0, statement.line, statement.column);
+      break;
+    case StmtKind::MapRemove:
+      compileExpr(statement.expr.get());
+      compileExpr(statement.expr2.get());
+      emit(Op::MapRemove, 0, 0, statement.line, statement.column);
       break;
     case StmtKind::Template:
       if (!root) {
@@ -1905,6 +1925,33 @@ private:
       break;
     case ExprKind::ListOp:
       compileListOp(*expr);
+      break;
+    case ExprKind::Map: {
+      if (expr->flag && lookup(expr->text).kind != BindingKind::Missing) {
+        compileName(*expr);
+        break;
+      }
+      for (std::size_t index = 0; index + 1 < expr->kids.size(); index += 2) {
+        compileExpr(expr->kids[index].get());
+        compileExpr(expr->kids[index + 1].get());
+      }
+      emit(Op::MakeMap, static_cast<std::uint32_t>(expr->kids.size() / 2), 0, expr->line,
+           expr->column);
+      break;
+    }
+    case ExprKind::MapValue:
+      compileExpr(expr->kids.size() > 0 ? expr->kids[0].get() : nullptr);
+      compileExpr(expr->kids.size() > 1 ? expr->kids[1].get() : nullptr);
+      emit(Op::MapGet, 0, 0, expr->line, expr->column);
+      break;
+    case ExprKind::MapKeys:
+      compileExpr(expr->kids.empty() ? nullptr : expr->kids.front().get());
+      emit(Op::MapKeys, 0, 0, expr->line, expr->column);
+      break;
+    case ExprKind::MapHas:
+      compileExpr(expr->kids.size() > 0 ? expr->kids[0].get() : nullptr);
+      compileExpr(expr->kids.size() > 1 ? expr->kids[1].get() : nullptr);
+      emit(Op::MapHas, 0, 0, expr->line, expr->column);
       break;
     }
   }
@@ -2896,6 +2943,11 @@ CompileResult compileSource(std::string_view source,
     result.diagnostics.resize(20);
   }
   result.ok = result.diagnostics.empty();
+  if (result.ok && !programVerified(result.program)) {
+    result.ok = false;
+    result.diagnostics.push_back(
+      Diagnostic{"Внутрішня помилка збору.", 1, 1, SourceSpan{1, 1, 1, 1}, entry});
+  }
   return result;
 }
 

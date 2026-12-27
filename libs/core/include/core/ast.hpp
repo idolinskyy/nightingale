@@ -42,7 +42,11 @@ enum class ExprKind {
   Field,
   Shape,
   Method,
-  ListOp
+  ListOp,
+  Map,
+  MapValue,
+  MapKeys,
+  MapHas
 };
 
 struct Expr {
@@ -68,6 +72,8 @@ enum class StmtKind {
   ListRemove,
   ListSet,
   RecordSet,
+  MapSet,
+  MapRemove,
   Template,
   If,
   While,

@@ -22,6 +22,7 @@
 #include <QStandardItemModel>
 #include <QStringList>
 #include <QTextBlock>
+#include <QTextDocument>
 #include <QTextLayout>
 #include <QToolTip>
 
@@ -88,6 +89,8 @@ public:
     updateTabStop();
     connect(this, &QPlainTextEdit::cursorPositionChanged, this, [this] { applySelections(); });
     connect(this, &QPlainTextEdit::textChanged, this, [this] { applySelections(); });
+    connect(document(), &QTextDocument::contentsChange, this,
+            [this](int, int, int) { invalidateLexCache(); });
   }
 
   void setFontZoomHandler(std::function<void(const QFont &)> handler) {
@@ -138,7 +141,7 @@ public:
   };
 
   [[nodiscard]] std::optional<PairedSpan> pairedSpanAt(int line, int column) const {
-    const ngl::core::LexResult result = ngl::core::lex(toPlainText().toStdString());
+    const ngl::core::LexResult &result = cachedLex();
     struct Piece {
       bool block = false;
       bool open = false;
@@ -371,15 +374,27 @@ public:
     static const QHash<QString, std::pair<QString, QString>> builtins = {
       {QStringLiteral("довжина"),
        {QStringLiteral("Вбудована дія"),
-        QStringLiteral("Кількість елементів у тексті, списку чи записі. Аргументів: 1.")}},
+        QStringLiteral("Кількість елементів у тексті, списку, записі чи словнику. Аргументів: 1.")}},
       {QStringLiteral("прочитати"),
        {QStringLiteral("Вбудована дія"),
         QStringLiteral("Зчитати рядок із введення. Аргументів немає.")}},
       {QStringLiteral("прочитати файл"),
        {QStringLiteral("Вбудована дія"),
-        QStringLiteral("Зчитати текст із шляху до файлу. Аргументів: 1.")}},
+        QStringLiteral("Зчитати текст із шляху в теці програми, до 16 МіБ. Аргументів: 1.")}},
       {QStringLiteral("кількість"),
-       {QStringLiteral("Вбудована дія"), QStringLiteral("Кількість елементів. Аргументів: 1.")}},
+       {QStringLiteral("Вбудована дія"),
+        QStringLiteral("Кількість елементів списку, літер тексту, полів запису або ключів словника. Аргументів: 1.")}},
+      {QStringLiteral("словник"),
+       {QStringLiteral("Словник"),
+        QStringLiteral("Пари ключ–значення. Порожній словник пишуть без «з».")}},
+      {QStringLiteral("значення"),
+       {QStringLiteral("Словник"),
+        QStringLiteral("Читає або записує значення за ключем: значення KEY у MAP.")}},
+      {QStringLiteral("ключі"),
+       {QStringLiteral("Словник"), QStringLiteral("Список ключів словника в порядку появи.")}},
+      {QStringLiteral("ключ"),
+       {QStringLiteral("Словник"),
+        QStringLiteral("Разом із «містить» перевіряє ключ словника.")}},
       {QStringLiteral("текст"),
        {QStringLiteral("Вбудована дія"),
         QStringLiteral("Перетворити значення на текст. Аргументів: 1.")}},
@@ -498,7 +513,7 @@ public:
        {QStringLiteral("Запис"), QStringLiteral("Сам запис у дії шаблону. Те саме, що собі.")}},
       {QStringLiteral("записати"),
        {QStringLiteral("Вбудована дія"),
-        QStringLiteral("Спершу шлях, потім текст у кінець файлу. Аргументів: 2.")}},
+        QStringLiteral("Спершу шлях у теці програми, потім текст у кінець файлу, до 16 МіБ. Аргументів: 2.")}},
       {QStringLiteral("зараз"),
        {QStringLiteral("Вбудована дія"), QStringLiteral("Поточні дата й час. Аргументів немає.")}},
       {QStringLiteral("підрядок"),
@@ -686,15 +701,24 @@ public:
       static const QHash<QString, std::pair<QString, QString>> builtins = {
         {QStringLiteral("довжина"),
          {QStringLiteral("Вбудована дія"),
-          QStringLiteral("Кількість елементів у тексті, списку чи записі · 1 аргумент")}},
+          QStringLiteral("Кількість елементів у тексті, списку, записі чи словнику · 1 аргумент")}},
         {QStringLiteral("прочитати"),
          {QStringLiteral("Вбудована дія"),
           QStringLiteral("Зчитати рядок із введення · без аргументів")}},
         {QStringLiteral("прочитати файл"),
          {QStringLiteral("Вбудована дія"),
-          QStringLiteral("Зчитати текст із шляху до файлу · 1 аргумент")}},
+          QStringLiteral("Зчитати текст із шляху в теці програми, до 16 МіБ · 1 аргумент")}},
         {QStringLiteral("кількість"),
-         {QStringLiteral("Вбудована дія"), QStringLiteral("Кількість елементів · 1 аргумент")}},
+         {QStringLiteral("Вбудована дія"),
+          QStringLiteral("Кількість елементів списку, літер, полів або ключів · 1 аргумент")}},
+        {QStringLiteral("словник"),
+         {QStringLiteral("Словник"), QStringLiteral("Пари ключ–значення")}},
+        {QStringLiteral("значення"),
+         {QStringLiteral("Словник"), QStringLiteral("Значення за ключем у словнику")}},
+        {QStringLiteral("ключі"),
+         {QStringLiteral("Словник"), QStringLiteral("Список ключів словника")}},
+        {QStringLiteral("ключ"),
+         {QStringLiteral("Словник"), QStringLiteral("Перевірка ключа разом із «містить»")}},
         {QStringLiteral("текст"),
          {QStringLiteral("Вбудована дія"),
           QStringLiteral("Перетворити значення на текст · 1 аргумент")}},
@@ -808,7 +832,7 @@ public:
          {QStringLiteral("Запис"), QStringLiteral("Сам запис у дії шаблону")}},
         {QStringLiteral("записати"),
          {QStringLiteral("Вбудована дія"),
-          QStringLiteral("Спершу шлях, потім текст у кінець файлу · 2 аргументи")}},
+          QStringLiteral("Спершу шлях у теці програми, потім текст у кінець файлу, до 16 МіБ · 2 аргументи")}},
         {QStringLiteral("зараз"),
          {QStringLiteral("Вбудована дія"), QStringLiteral("Поточні дата й час · без аргументів")}},
         {QStringLiteral("підрядок"),
@@ -1217,6 +1241,22 @@ protected:
   }
 
 private:
+  // Результат лексування документа кешується й перераховується лише після зміни тексту.
+  // Це прибирає повне лексування всього документа на кожен рух курсора та натискання клавіші.
+  [[nodiscard]] const ngl::core::LexResult &cachedLex() const {
+    const int revision = document()->revision();
+    if (!lexCache_.has_value() || lexCacheRevision_ != revision) {
+      lexCache_ = ngl::core::lex(toPlainText().toStdString());
+      lexCacheRevision_ = revision;
+    }
+    return *lexCache_;
+  }
+
+  void invalidateLexCache() {
+    lexCache_.reset();
+    lexCacheRevision_ = -1;
+  }
+
   void showCompletion() {
     QRect area = cursorRect();
     area.setWidth(std::max(220, completer_->popup()->sizeHintForColumn(0) +
@@ -1309,7 +1349,7 @@ private:
   }
 
   [[nodiscard]] int indentBefore(int line, int column) const {
-    const ngl::core::LexResult lexed = ngl::core::lex(toPlainText().toStdString());
+    const ngl::core::LexResult &lexed = cachedLex();
     int indent = 0;
     for (const ngl::core::Token &token : lexed.tokens) {
       if (token.kind == ngl::core::TokenKind::End || token.line > line ||
@@ -1448,6 +1488,8 @@ private:
   QStringList hoverLines_;
   int debugLine_ = 0;
   bool applyingSelections_ = false;
+  mutable std::optional<ngl::core::LexResult> lexCache_;
+  mutable int lexCacheRevision_ = -1;
   std::function<void(const QFont &)> fontZoomed_;
   bool indentTabs_ = false;
   int indentSpaces_ = 4;

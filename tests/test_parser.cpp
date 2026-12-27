@@ -94,3 +94,57 @@ TEST_CASE("Lexer errors do not hide later parser errors", "[parser]") {
   REQUIRE(result.diagnostics.back().span.startLine == 2);
   REQUIRE(result.diagnostics.back().span.startColumn == 12);
 }
+
+TEST_CASE("Parser builds loops, actions, records and includes", "[parser]") {
+  const auto loop = ngl::core::parse("для кожного числа від 1 до 2\n"
+                                     "  написати число.\n"
+                                     "кінець.\n");
+  REQUIRE(loop.diagnostics.empty());
+  REQUIRE(ngl::core::dumpProgram(loop.program) == "для числа\n"
+                                                   "  число 1\n"
+                                                   "  число 2\n"
+                                                   "  написати\n"
+                                                   "    ім'я число\n");
+
+  const auto wait = ngl::core::parse("поки так\n"
+                                     "  зупинити.\n"
+                                     "кінець.\n");
+  REQUIRE(wait.diagnostics.empty());
+  REQUIRE(ngl::core::dumpProgram(wait.program) == "поки\n"
+                                                  "  так\n"
+                                                  "  зупинити\n");
+
+  const auto action = ngl::core::parse("дія площа з шириною та висотою дає\n"
+                                       "  повернути ширина * висота.\n"
+                                       "кінець.\n");
+  REQUIRE(action.diagnostics.empty());
+  REQUIRE(ngl::core::dumpProgram(action.program) == "дія площа з шириною висотою\n"
+                                                    "  повернути\n"
+                                                    "    помножити\n"
+                                                    "      ім'я ширина\n"
+                                                    "      ім'я висота\n");
+
+  const auto record = ngl::core::parse("нехай точка це запис з x 1 та y 2.\n");
+  REQUIRE(record.diagnostics.empty());
+  REQUIRE(ngl::core::dumpProgram(record.program) == "нехай точка\n"
+                                                    "  запис\n"
+                                                    "    x\n"
+                                                    "      число 1\n"
+                                                    "    y\n"
+                                                    "      число 2\n");
+
+  const auto included = ngl::core::parse("включити «бік.слв».\n");
+  REQUIRE(included.diagnostics.empty());
+  REQUIRE(ngl::core::dumpProgram(included.program) == "включити бік.слв\n");
+}
+
+TEST_CASE("Parser reports a missing period and an unfinished action", "[parser]") {
+  const auto missing = ngl::core::parse("написати 1\n");
+  REQUIRE_FALSE(missing.diagnostics.empty());
+  REQUIRE(missing.diagnostics.front().line == 2);
+  REQUIRE(missing.diagnostics.front().message.find("Очікувалося") != std::string::npos);
+
+  const auto unfinished = ngl::core::parse("дія приклад дає\n", true);
+  REQUIRE(unfinished.incomplete);
+  REQUIRE(unfinished.diagnostics.empty());
+}

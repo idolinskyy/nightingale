@@ -6,6 +6,7 @@ add_library(core_lib
     src/bytecode/compiler.cpp
     src/bytecode/disassemble.cpp
     src/bytecode/image.cpp
+    src/bytecode/verify.cpp
     src/vm/vm.cpp
     src/engine.cpp)
 

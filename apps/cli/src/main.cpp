@@ -4,7 +4,9 @@
 #include <core/engine.hpp>
 
 #include <algorithm>
+#include <atomic>
 #include <charconv>
+#include <csignal>
 #include <fstream>
 #include <iostream>
 #include <optional>
@@ -12,6 +14,22 @@
 #include <string>
 #include <string_view>
 #include <vector>
+
+namespace {
+
+std::atomic<bool> interrupted{false};
+
+void onInterrupt(int) { interrupted.store(true, std::memory_order_relaxed); }
+
+void installInterrupt() {
+  struct sigaction action {};
+  action.sa_handler = onInterrupt;
+  sigemptyset(&action.sa_mask);
+  action.sa_flags = 0;
+  sigaction(SIGINT, &action, nullptr);
+}
+
+} // namespace
 
 namespace {
 
@@ -39,8 +57,11 @@ void printHelp() {
   std::println("Порожній рядок повторює останній рух. «допомога» друкує пояснення.");
   std::println(
     "Речення «включити» бере шлях від файлу з цим реченням, а в діалозі — від поточної теки.");
+  std::println(
+    "Включення, «прочитати файл» і «записати» лишаються в теці програми.");
   std::println("Під час налагодження команди лишаються на терміналі, а «прочитати» бере");
   std::println("окремий файл, якщо його задано через --введення.");
+  std::println("Ctrl+C зупиняє виконання програми.");
 }
 
 [[nodiscard]] std::string_view trimView(std::string_view text) {
@@ -286,11 +307,16 @@ int runFile(const std::string &path, const std::string &inputPath,
   }
   ngl::core::Engine engine;
   ngl::core::Drawing drawing;
+  interrupted.store(false, std::memory_order_relaxed);
   const ngl::core::RunResult result =
     ngl::core::isBytecode(raw)
-      ? engine.runBytecode(raw, std::cout, nullptr, input, &drawing)
-      : engine.run(withoutBom(raw), std::cout, nullptr, input, path, &drawing);
+      ? engine.runBytecode(raw, std::cout, &interrupted, input, &drawing)
+      : engine.run(withoutBom(raw), std::cout, &interrupted, input, path, &drawing);
   printDiagnostics(result);
+  if (result.status == ngl::core::RunStatus::Stopped) {
+    std::println(std::cerr, "Зупинено.");
+    return 1;
+  }
   if (result.status == ngl::core::RunStatus::Ok && !svgPath.empty() && !drawing.empty()) {
     std::ofstream picture(svgPath, std::ios::binary | std::ios::trunc);
     if (!picture) {
@@ -438,10 +464,15 @@ int debugFile(const std::string &path, const ngl::core::DebugOptions &options,
       }
     }
   };
+  interrupted.store(false, std::memory_order_relaxed);
   const auto result =
-    bytecode ? engine.runDebugBytecode(raw, std::cout, debugOptions, prompt, nullptr, input)
-             : engine.runDebug(source, std::cout, debugOptions, prompt, nullptr, input, path);
+    bytecode ? engine.runDebugBytecode(raw, std::cout, debugOptions, prompt, &interrupted, input)
+             : engine.runDebug(source, std::cout, debugOptions, prompt, &interrupted, input, path);
   printDiagnostics(result);
+  if (result.status == ngl::core::RunStatus::Stopped) {
+    std::println(std::cerr, "Зупинено.");
+    return 1;
+  }
   return result.status == ngl::core::RunStatus::Ok ? 0 : 1;
 }
 
@@ -474,7 +505,8 @@ int repl() {
       printDialogueHelp();
       continue;
     }
-    const auto result = engine.evaluate(*line, session, std::cout);
+    interrupted.store(false, std::memory_order_relaxed);
+    const auto result = engine.evaluate(*line, session, std::cout, &interrupted);
     if (result.status == ngl::core::RunStatus::Incomplete) {
       pending.append(*line);
       pending.push_back('\n');
@@ -482,7 +514,8 @@ int repl() {
       refresh();
       continue;
     }
-    if (result.status == ngl::core::RunStatus::Error) {
+    if (result.status == ngl::core::RunStatus::Error ||
+        result.status == ngl::core::RunStatus::Stopped) {
       pending.clear();
     } else {
       accepted.append(pending);
@@ -492,6 +525,9 @@ int repl() {
     }
     waiting = false;
     printDiagnostics(result);
+    if (result.status == ngl::core::RunStatus::Stopped) {
+      std::println(std::cerr, "Зупинено.");
+    }
     refresh();
   }
   return 0;
@@ -500,6 +536,7 @@ int repl() {
 } // namespace
 
 int main(int argc, char **argv) {
+  installInterrupt();
   if (argc <= 1) {
     return repl();
   }

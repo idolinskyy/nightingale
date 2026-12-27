@@ -2,6 +2,32 @@
 
 Формат близький до [Keep a Changelog](https://keepachangelog.com/). Номери версій — як у `project(VERSION)` у `CMakeLists.txt`.
 
+## [Не випущено]
+
+## [0.3.0] — 2026-12-27
+
+Соловей 0.3.0 — словники ключ–значення, окремий опис мови і жорсткіші межі виконання.
+
+### Додано
+
+- Опис мови лежить у `docs/мова.md`.
+- Словники ключ–значення: `словник з …`, `значення KEY у MAP`, `ключі MAP`, `містить ключ KEY у MAP`, `нехай значення KEY у MAP це VAL`, `прибрати KEY з словника MAP`.
+- Приклад `examples/словники.слв` у меню «Файл → Приклади».
+- Перед виконанням зібраного файлу перевіряються стековий ефект інструкцій і типи операндів: кількість аргументів виклику, вбудованої дії, методу й шаблону запису.
+- `Ctrl+C` у команді зупиняє виконання, зокрема нескінченний цикл.
+
+### Змінено
+
+- `NOTICE` і опис пакунка `.deb` кажуть, що словник Hunspell шукається під час запуску, а не має лежати за шляхом зі збірки.
+- Довідка, картки `F1`, підказки редактора і `nightingale --допомога` описують пісочницю шляхів і стелі виконання: тека програми, 16 МіБ для файлу й тексту, 1 000 000 елементів списку, 1 000 000 ключів словника, 256 вкладених викликів, 100 000 відрізків малюнка, 64 МіБ для незжатого зібраного файлу.
+
+### Виправлено
+
+- `включити`, `прочитати файл` і `записати` лишаються в теці програми. Шлях через `..`, абсолютний шлях назовні і симлінк за межі зупиняють компіляцію або виконання.
+- Зіпсований байткод із хибним переходом, кількістю локальних змінних, індексом сталої, виклику чи глобального імені відхиляється до виконання.
+- Читання ще не заданого глобального імені зупиняє виконання. Діалог зберігає, які імена вже задано.
+- Виконання зупиняється, коли файл, текст, список, словник, стек обчислень або малюнок перевищує стелю.
+
 ## [0.2.0] — 2026-11-30
 
 Соловей 0.2.0 — шкільна математика, точні цілі та жива консоль.
@@ -32,6 +58,32 @@
 Перший випуск: мова українських речень, команда, редактор на Qt, мовний сервер, пакунки `.deb` і AppImage.
 
 ## English
+
+### [Unreleased]
+
+### [0.3.0] — 2026-12-27
+
+Nightingale 0.3.0 — key–value dictionaries, a language specification, and stricter runtime limits.
+
+#### Added
+
+- The language specification is in `docs/мова.md`.
+- Key–value dictionaries: `словник з …`, `значення KEY у MAP`, `ключі MAP`, `містить ключ KEY у MAP`, `нехай значення KEY у MAP це VAL`, `прибрати KEY з словника MAP`.
+- The example `examples/словники.слв` in File → Examples.
+- Before a compiled file runs, the engine checks instruction stack effects and operand types: call arity, native arity, method arity, and record-shape indices.
+- `Ctrl+C` in the command stops a run, including an infinite loop.
+
+#### Changed
+
+- `NOTICE` and the `.deb` description say that the Hunspell dictionary is found at run time, not that it must sit at the configure-time path.
+- Help, F1 cards, editor tooltips, and `nightingale --допомога` state the path sandbox and the runtime caps: the program directory, 16 MiB for a file or text, 1 000 000 list items, 1 000 000 dictionary keys, 256 nested calls, 100 000 drawing segments, and 64 MiB for an uncompressed assembled file.
+
+#### Fixed
+
+- `включити`, `прочитати файл`, and `записати` stay inside the program directory. A path through `..`, an absolute path outside, and a symlink that leaves the directory stop compilation or the run.
+- A damaged bytecode image with a bad jump, local count, constant index, call index, or global index is rejected before it runs.
+- Loading a global that has not been set stops the run. The dialogue keeps which names are already set.
+- The run stops when a file, text, list, dictionary, operand stack, or drawing exceeds its cap.
 
 ### [0.2.0] — 2026-11-30
 

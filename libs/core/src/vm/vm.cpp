@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <charconv>
+#include <cstdint>
 #ifdef NGL_USE_GMP
 #include <gmp.h>
 #endif
@@ -25,6 +26,11 @@
 
 namespace ngl::core {
 namespace {
+
+constexpr std::uint32_t kMaxFrameLocals = 1'000'000;
+constexpr std::uint32_t kMaxCount = 1'000'000;
+constexpr std::size_t kMaxText = 16 * 1024 * 1024;
+constexpr std::size_t kMaxStack = 1'000'000;
 
 [[nodiscard]] std::optional<std::size_t> findRecordField(const Record &record,
                                                          const FieldName &field) {
@@ -111,6 +117,35 @@ namespace {
     }
     return text;
   }
+  case ValueKind::Map: {
+    std::string text = "словник";
+    if (value.map && !value.map->keys.empty()) {
+      text += " з ";
+      for (std::size_t index = 0; index < value.map->keys.size(); ++index) {
+        if (index != 0) {
+          text += index + 1 == value.map->keys.size() ? " та " : ", ";
+        }
+        const Value &key = value.map->keys[index];
+        if (key.kind == ValueKind::String && key.text.find("»") == std::string::npos &&
+            key.text.find('\n') == std::string::npos) {
+          text += "«" + key.text + "»";
+        } else {
+          text += showValue(key);
+        }
+        text += " ";
+        const Value &item = value.map->values[index];
+        if (item.kind == ValueKind::String && item.text.find("»") == std::string::npos &&
+            item.text.find('\n') == std::string::npos) {
+          text += "«" + item.text + "»";
+        } else if (item.kind == ValueKind::Record || item.kind == ValueKind::Map) {
+          text += "(" + showValue(item) + ")";
+        } else {
+          text += showValue(item);
+        }
+      }
+    }
+    return text;
+  }
   }
   return "порожнє";
 }
@@ -172,6 +207,30 @@ namespace {
     }
     return true;
   }
+  case ValueKind::Map: {
+    if (!left.map || !right.map) {
+      return left.map == right.map;
+    }
+    if (left.map->keys.size() != right.map->keys.size()) {
+      return false;
+    }
+    std::vector<bool> matched(right.map->keys.size(), false);
+    for (std::size_t index = 0; index < left.map->keys.size(); ++index) {
+      bool found = false;
+      for (std::size_t other = 0; other < right.map->keys.size(); ++other) {
+        if (!matched[other] && sameValue(left.map->keys[index], right.map->keys[other]) &&
+            sameValue(left.map->values[index], right.map->values[other])) {
+          matched[other] = true;
+          found = true;
+          break;
+        }
+      }
+      if (!found) {
+        return false;
+      }
+    }
+    return true;
+  }
   }
   return false;
 }
@@ -192,6 +251,8 @@ namespace {
     return value.list && !value.list->empty();
   case ValueKind::Record:
     return value.record && !value.record->names.empty();
+  case ValueKind::Map:
+    return value.map && !value.map->keys.empty();
   }
   return false;
 }
@@ -834,17 +895,44 @@ struct Frame {
   std::uint32_t callFile = 0;
 };
 
+[[nodiscard]] bool prepareFrameLocals(Frame &frame, const CompiledFunction &function,
+                                      std::uint32_t reserved) {
+  if (function.arity < 0 || function.localCount > kMaxFrameLocals) {
+    return false;
+  }
+  const auto arity = static_cast<std::uint32_t>(function.arity);
+  if (arity > kMaxFrameLocals || reserved > kMaxFrameLocals - arity ||
+      function.localCount < arity + reserved) {
+    return false;
+  }
+  frame.locals.assign(function.localCount, Value{});
+  frame.localInitialized.assign(function.localCount, false);
+  return true;
+}
+
 class Machine {
 public:
   Machine(const CompiledProgram &program, std::vector<Value> &globals, std::ostream &output,
           std::istream *input, const std::atomic<bool> *stop,
           const DebugOptions *debugOptions = nullptr, DebugCallback debugCallback = {},
-          Drawing *drawing = nullptr)
+          Drawing *drawing = nullptr, const std::vector<bool> *initialized = nullptr)
       : program_(program), globals_(globals), output_(output),
         input_(input != nullptr ? input : &std::cin), stop_(stop), debugOptions_(debugOptions),
         debugCallback_(std::move(debugCallback)), globalInitialized_(globals.size(), false),
         drawing_(drawing) {
+    if (initialized != nullptr) {
+      const std::size_t count = std::min(initialized->size(), globalInitialized_.size());
+      for (std::size_t index = 0; index < count; ++index) {
+        globalInitialized_[index] = (*initialized)[index];
+      }
+    }
     firstPausePending_ = debugOptions_ != nullptr && debugOptions_->stopOnStart;
+  }
+
+  void storeInitialized(std::vector<bool> *initialized) const {
+    if (initialized != nullptr) {
+      *initialized = globalInitialized_;
+    }
   }
 
   ExecResult run() {
@@ -866,11 +954,17 @@ public:
       if (frame.ip >= frame.chunk->code.size()) {
         frames_.pop_back();
         if (!frames_.empty()) {
-          stack_.push_back(Value{});
+          push(Value{});
         }
         continue;
       }
       const Instruction instruction = frame.chunk->code[frame.ip];
+      if (stackOverflow_ || textOverflow_ || drawingOverflow_) {
+        fail(instruction, drawingOverflow_ ? "Малюнок завеликий."
+                                           : stackOverflow_ ? "Завеликий стек обчислень."
+                                                            : "Текст завеликий для цієї дії.");
+        return;
+      }
       if (debugOptions_ != nullptr && debugCallback_) {
         if (maybePause(instruction, frame)) {
           continue;
@@ -879,6 +973,13 @@ public:
       ++frame.ip;
       const Chunk *chunk = frame.chunk;
       execute(instruction, *chunk);
+      if (result_.status == RunStatus::Ok &&
+          (stackOverflow_ || textOverflow_ || drawingOverflow_)) {
+        fail(instruction, drawingOverflow_ ? "Малюнок завеликий."
+                                           : stackOverflow_ ? "Завеликий стек обчислень."
+                                                            : "Текст завеликий для цієї дії.");
+        return;
+      }
     }
   }
 
@@ -892,6 +993,9 @@ private:
   DebugCallback debugCallback_;
   std::vector<bool> globalInitialized_;
   Drawing *drawing_ = nullptr;
+  bool stackOverflow_ = false;
+  bool textOverflow_ = false;
+  bool drawingOverflow_ = false;
   double canvasWidth_ = Drawing::defaultWidth;
   double canvasHeight_ = Drawing::defaultHeight;
   double penX_ = Drawing::defaultWidth / 2.0;
@@ -954,7 +1058,17 @@ private:
     return value;
   }
 
-  void push(Value value) { stack_.push_back(std::move(value)); }
+  void push(Value value) {
+    if (stack_.size() >= kMaxStack) {
+      stackOverflow_ = true;
+      return;
+    }
+    if (value.kind == ValueKind::String && value.text.size() > kMaxText) {
+      textOverflow_ = true;
+      return;
+    }
+    stack_.push_back(std::move(value));
+  }
 
   [[nodiscard]] DebugSnapshot snapshot(const Instruction &instruction) const {
     DebugSnapshot snapshot;
@@ -1313,18 +1427,41 @@ private:
       compareOrder(instruction);
       break;
     case Op::Jump:
-      frames_.back().ip = instruction.a;
-      break;
-    case Op::JumpIfFalse:
-      if (!truthy(stack_.empty() ? Value{} : stack_.back())) {
+    case Op::JumpIfFalse: {
+      const Chunk *frameChunk = frames_.back().chunk;
+      if (frameChunk == nullptr || instruction.a > frameChunk->code.size()) {
+        fail(instruction, "Внутрішня помилка виконання.");
+        return;
+      }
+      if (instruction.op == Op::Jump ||
+          !truthy(stack_.empty() ? Value{} : stack_.back())) {
         frames_.back().ip = instruction.a;
       }
       break;
+    }
     case Op::ExpectBool:
       if (stack_.empty() || stack_.back().kind != ValueKind::Bool) {
         fail(instruction, "Очікувалося так або ні.");
       }
       return;
+    case Op::MakeMap:
+      makeMap(instruction);
+      break;
+    case Op::MapGet:
+      mapGet(instruction);
+      break;
+    case Op::MapSet:
+      mapSet(instruction);
+      break;
+    case Op::MapRemove:
+      mapRemove(instruction);
+      break;
+    case Op::MapKeys:
+      mapKeys(instruction);
+      break;
+    case Op::MapHas:
+      mapHas(instruction);
+      break;
     case Op::RejectZero: {
       double number = 0;
       if (stack_.empty() || !asNumber(instruction, stack_.back(), number)) {
@@ -1454,6 +1591,20 @@ private:
         globalInitialized_[instruction.a] = true;
       }
     } else {
+      const bool ready = instruction.a < globalInitialized_.size() &&
+                         globalInitialized_[instruction.a];
+      if (!ready) {
+        std::string name;
+        if (instruction.a < program_.globalNames.size()) {
+          name = program_.globalNames[instruction.a];
+        }
+        if (!name.empty() && name.front() == '$') {
+          name.clear();
+        }
+        fail(instruction,
+             name.empty() ? "Значення ще не задано." : "Значення «" + name + "» ще не задано.");
+        return;
+      }
       push(globals_[instruction.a]);
     }
   }
@@ -1468,6 +1619,10 @@ private:
       Value result;
       result.kind = ValueKind::String;
       result.text = showValue(left) + showValue(right);
+      if (result.text.size() > kMaxText) {
+        fail(instruction, "Текст завеликий для цієї дії.");
+        return;
+      }
       push(std::move(result));
       return;
     }
@@ -1586,6 +1741,10 @@ private:
   }
 
   void makeList(const Instruction &instruction) {
+    if (instruction.a > kMaxCount) {
+      fail(instruction, "Список завеликий.");
+      return;
+    }
     if (stack_.size() < instruction.a) {
       fail(instruction, "Внутрішня помилка виконання.");
       return;
@@ -1737,6 +1896,14 @@ private:
       }
       return false;
     }
+    if (value.kind == ValueKind::Map && value.map) {
+      for (const Value &item : value.map->values) {
+        if (containsList(item, target)) {
+          return true;
+        }
+      }
+      return false;
+    }
     if (value.kind != ValueKind::List || !value.list) {
       return false;
     }
@@ -1761,6 +1928,10 @@ private:
     if (instruction.op == Op::ListAppend) {
       if (containsList(value, list.list)) {
         fail(instruction, "Список не може містити сам себе.");
+        return;
+      }
+      if (list.list->size() >= kMaxCount) {
+        fail(instruction, "Список завеликий.");
         return;
       }
       list.list->push_back(std::move(value));
@@ -1797,8 +1968,10 @@ private:
     frame.chunk = &function.chunk;
     frame.name = function.name;
     rememberCall(frame, instruction);
-    frame.locals.assign(function.localCount, Value{});
-    frame.localInitialized.assign(function.localCount, false);
+    if (!prepareFrameLocals(frame, function, 0)) {
+      fail(instruction, "Внутрішня помилка виконання.");
+      return;
+    }
     for (std::uint32_t index = 0; index < instruction.b && index < frame.locals.size(); ++index) {
       frame.locals[index] = std::move(args[index]);
       frame.localInitialized[index] = true;
@@ -1857,8 +2030,10 @@ private:
         result.number = args[0].list ? static_cast<double>(args[0].list->size()) : 0;
       } else if (args[0].kind == ValueKind::Record) {
         result.number = args[0].record ? static_cast<double>(args[0].record->names.size()) : 0;
+      } else if (args[0].kind == ValueKind::Map) {
+        result.number = args[0].map ? static_cast<double>(args[0].map->keys.size()) : 0;
       } else {
-        fail(instruction, "Довжина визначена для тексту і списку.");
+        fail(instruction, "Довжина визначена для тексту, списку, запису і словника.");
         return;
       }
       push(std::move(result));
@@ -2067,12 +2242,25 @@ private:
         fail(instruction, "Шлях до файлу містить нульовий символ.");
         return;
       }
+      const std::string entry = program_.files.empty() ? std::string{} : program_.files.front();
+      const auto confined = confinedPath(entry, path);
+      if (!confined) {
+        fail(instruction, "Шлях виходить за межі теки програми.");
+        return;
+      }
       if (readFile) {
-        std::ifstream file(path, std::ios::binary);
+        std::ifstream file(*confined, std::ios::binary);
         if (!file) {
           fail(instruction, "Не вдалося прочитати файл «" + path + "».");
           return;
         }
+        file.seekg(0, std::ios::end);
+        const auto fileSize = file.tellg();
+        if (fileSize < 0 || static_cast<std::uintmax_t>(fileSize) > kMaxText) {
+          fail(instruction, "Файл «" + path + "» завеликий.");
+          return;
+        }
+        file.seekg(0, std::ios::beg);
         try {
           Value result;
           result.kind = ValueKind::String;
@@ -2093,7 +2281,17 @@ private:
           fail(instruction, "Не вдалося прочитати файл «" + path + "».");
         }
       } else {
-        std::ofstream file(path, std::ios::binary | std::ios::app);
+        if (args[1].text.size() > kMaxText) {
+          fail(instruction, "Текст завеликий для цієї дії.");
+          return;
+        }
+        std::error_code sizeError;
+        const auto existing = std::filesystem::file_size(*confined, sizeError);
+        if (!sizeError && existing > kMaxText - args[1].text.size()) {
+          fail(instruction, "Файл «" + path + "» завеликий.");
+          return;
+        }
+        std::ofstream file(*confined, std::ios::binary | std::ios::app);
         if (!file) {
           fail(instruction, "Не вдалося записати файл «" + path + "».");
           return;
@@ -2215,6 +2413,10 @@ private:
             break;
           }
         }
+        if (parts.size() > kMaxCount) {
+          fail(instruction, "Список завеликий.");
+          return;
+        }
         push(listValue(std::move(parts)));
         return;
       }
@@ -2237,7 +2439,12 @@ private:
           break;
         }
       }
-      push(stringValue(toUtf8(built)));
+      const std::string replaced = toUtf8(built);
+      if (replaced.size() > kMaxText) {
+        fail(instruction, "Текст завеликий для цієї дії.");
+        return;
+      }
+      push(stringValue(replaced));
       return;
     }
     if (instruction.a == static_cast<std::uint32_t>(NativeId::PenDown) ||
@@ -2402,7 +2609,9 @@ private:
     const double x = penX_ + std::sin(radians) * distance;
     const double y = penY_ - std::cos(radians) * distance;
     if (penDown_ && drawing_ != nullptr && distance != 0.0) {
-      drawing_->add(PenSegment{penX_, penY_, x, y, penColor_, penWidth_});
+      if (!drawing_->add(PenSegment{penX_, penY_, x, y, penColor_, penWidth_})) {
+        drawingOverflow_ = true;
+      }
     }
     penX_ = x;
     penY_ = y;
@@ -2477,7 +2686,185 @@ private:
         }
       }
     }
+    if (value.kind == ValueKind::Map && value.map) {
+      for (const Value &item : value.map->values) {
+        if (containsRecord(item, target)) {
+          return true;
+        }
+      }
+    }
     return false;
+  }
+
+  [[nodiscard]] bool allowedMapKey(const Value &value) const {
+    if (value.kind == ValueKind::Number) {
+      return std::isfinite(value.number);
+    }
+    return value.kind == ValueKind::Empty || value.kind == ValueKind::Bool ||
+           value.kind == ValueKind::Whole || value.kind == ValueKind::String;
+  }
+
+  [[nodiscard]] std::optional<std::size_t> findMapKey(const Map &map, const Value &key) const {
+    for (std::size_t index = 0; index < map.keys.size(); ++index) {
+      if (sameValue(map.keys[index], key)) {
+        return index;
+      }
+    }
+    return std::nullopt;
+  }
+
+  [[nodiscard]] bool containsMap(const Value &value, const std::shared_ptr<Map> &target) const {
+    if (value.kind == ValueKind::Map && value.map) {
+      if (value.map == target) {
+        return true;
+      }
+      for (const Value &item : value.map->values) {
+        if (containsMap(item, target)) {
+          return true;
+        }
+      }
+    }
+    if (value.kind == ValueKind::Record && value.record) {
+      for (const Value &field : value.record->values) {
+        if (containsMap(field, target)) {
+          return true;
+        }
+      }
+    }
+    if (value.kind == ValueKind::List && value.list) {
+      for (const Value &child : *value.list) {
+        if (containsMap(child, target)) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  void makeMap(const Instruction &instruction) {
+    if (instruction.a > kMaxCount) {
+      fail(instruction, "Словник завеликий.");
+      return;
+    }
+    if (stack_.size() < static_cast<std::size_t>(instruction.a) * 2) {
+      fail(instruction, "Внутрішня помилка виконання.");
+      return;
+    }
+    auto map = std::make_shared<Map>();
+    std::vector<Value> keys(instruction.a);
+    std::vector<Value> values(instruction.a);
+    for (std::uint32_t index = instruction.a; index-- > 0;) {
+      values[index] = pop(instruction);
+      keys[index] = pop(instruction);
+    }
+    for (std::uint32_t index = 0; index < instruction.a; ++index) {
+      if (!allowedMapKey(keys[index])) {
+        fail(instruction, "Ключ словника має бути скінченним числом, текстом, логічним або порожнім.");
+        return;
+      }
+      const auto existing = findMapKey(*map, keys[index]);
+      if (existing) {
+        map->values[*existing] = std::move(values[index]);
+      } else {
+        map->keys.push_back(std::move(keys[index]));
+        map->values.push_back(std::move(values[index]));
+      }
+    }
+    Value value;
+    value.kind = ValueKind::Map;
+    value.map = std::move(map);
+    push(std::move(value));
+  }
+
+  void mapGet(const Instruction &instruction) {
+    const Value map = pop(instruction);
+    const Value key = pop(instruction);
+    if (map.kind != ValueKind::Map || !map.map) {
+      fail(instruction, "Очікувався словник.");
+      return;
+    }
+    if (!allowedMapKey(key)) {
+      fail(instruction, "Ключ словника має бути скінченним числом, текстом, логічним або порожнім.");
+      return;
+    }
+    const auto index = findMapKey(*map.map, key);
+    if (!index) {
+      fail(instruction, "Невідомий ключ словника.");
+      return;
+    }
+    push(map.map->values[*index]);
+  }
+
+  void mapSet(const Instruction &instruction) {
+    const Value map = pop(instruction);
+    const Value key = pop(instruction);
+    Value value = pop(instruction);
+    if (map.kind != ValueKind::Map || !map.map) {
+      fail(instruction, "Очікувався словник.");
+      return;
+    }
+    if (!allowedMapKey(key)) {
+      fail(instruction, "Ключ словника має бути скінченним числом, текстом, логічним або порожнім.");
+      return;
+    }
+    if (containsMap(value, map.map)) {
+      fail(instruction, "Словник не може містити сам себе.");
+      return;
+    }
+    const auto index = findMapKey(*map.map, key);
+    if (index) {
+      map.map->values[*index] = std::move(value);
+      return;
+    }
+    if (map.map->keys.size() >= kMaxCount) {
+      fail(instruction, "Словник завеликий.");
+      return;
+    }
+    map.map->keys.push_back(key);
+    map.map->values.push_back(std::move(value));
+  }
+
+  void mapRemove(const Instruction &instruction) {
+    const Value map = pop(instruction);
+    const Value key = pop(instruction);
+    if (map.kind != ValueKind::Map || !map.map) {
+      fail(instruction, "Очікувався словник.");
+      return;
+    }
+    if (!allowedMapKey(key)) {
+      fail(instruction, "Ключ словника має бути скінченним числом, текстом, логічним або порожнім.");
+      return;
+    }
+    const auto index = findMapKey(*map.map, key);
+    if (!index) {
+      fail(instruction, "Невідомий ключ словника.");
+      return;
+    }
+    map.map->keys.erase(map.map->keys.begin() + static_cast<std::ptrdiff_t>(*index));
+    map.map->values.erase(map.map->values.begin() + static_cast<std::ptrdiff_t>(*index));
+  }
+
+  void mapKeys(const Instruction &instruction) {
+    const Value map = pop(instruction);
+    if (map.kind != ValueKind::Map || !map.map) {
+      fail(instruction, "Очікувався словник.");
+      return;
+    }
+    push(listValue(map.map->keys));
+  }
+
+  void mapHas(const Instruction &instruction) {
+    const Value map = pop(instruction);
+    const Value key = pop(instruction);
+    if (map.kind != ValueKind::Map || !map.map) {
+      fail(instruction, "Очікувався словник.");
+      return;
+    }
+    if (!allowedMapKey(key)) {
+      fail(instruction, "Ключ словника має бути скінченним числом, текстом, логічним або порожнім.");
+      return;
+    }
+    push(boolValue(findMapKey(*map.map, key).has_value()));
   }
 
   [[nodiscard]] static Value numberValue(double number) {
@@ -2585,8 +2972,10 @@ private:
     frame.chunk = &function.chunk;
     frame.name = function.name;
     rememberCall(frame, instruction);
-    frame.locals.assign(function.localCount, Value{});
-    frame.localInitialized.assign(function.localCount, false);
+    if (!prepareFrameLocals(frame, function, 1)) {
+      fail(instruction, "Внутрішня помилка виконання.");
+      return;
+    }
     if (!frame.locals.empty()) {
       frame.locals[0] = receiver;
       frame.localInitialized[0] = true;
@@ -2617,8 +3006,10 @@ private:
     frame.chunk = &target.chunk;
     frame.name = target.name;
     rememberCall(frame, instruction);
-    frame.locals.assign(target.localCount, Value{});
-    frame.localInitialized.assign(target.localCount, false);
+    if (!prepareFrameLocals(frame, target, 0)) {
+      fail(instruction, "Внутрішня помилка виконання.");
+      return std::nullopt;
+    }
     for (std::size_t index = 0; index < args.size() && index < frame.locals.size(); ++index) {
       frame.locals[index] = std::move(args[index]);
       frame.localInitialized[index] = true;
@@ -2694,6 +3085,10 @@ private:
       Value right = pop(instruction);
       Value left = pop(instruction);
       if (!requireList(instruction, left) || !requireList(instruction, right)) {
+        return;
+      }
+      if (left.list->size() > kMaxCount || right.list->size() > kMaxCount - left.list->size()) {
+        fail(instruction, "Список завеликий.");
         return;
       }
       std::vector<Value> items = *left.list;
@@ -2886,19 +3281,25 @@ private:
 
 ExecResult execute(const CompiledProgram &program, std::vector<Value> &globals,
                    std::ostream &output, std::istream *input, const std::atomic<bool> *stop,
-                   Drawing *drawing) {
-  Machine machine(program, globals, output, input, stop, nullptr, {}, drawing);
-  return machine.run();
+                   Drawing *drawing, std::vector<bool> *initialized) {
+  Machine machine(program, globals, output, input, stop, nullptr, {}, drawing, initialized);
+  ExecResult result = machine.run();
+  machine.storeInitialized(initialized);
+  return result;
 }
 
 ExecResult executeDebug(const CompiledProgram &program, std::vector<Value> &globals,
                         std::ostream &output, std::istream *input, const std::atomic<bool> *stop,
-                        const DebugOptions &options, DebugCallback callback, Drawing *drawing) {
+                        const DebugOptions &options, DebugCallback callback, Drawing *drawing,
+                        std::vector<bool> *initialized) {
   if (!callback) {
-    return execute(program, globals, output, input, stop, drawing);
+    return execute(program, globals, output, input, stop, drawing, initialized);
   }
-  Machine machine(program, globals, output, input, stop, &options, std::move(callback), drawing);
-  return machine.run();
+  Machine machine(program, globals, output, input, stop, &options, std::move(callback), drawing,
+                  initialized);
+  ExecResult result = machine.run();
+  machine.storeInitialized(initialized);
+  return result;
 }
 
 } // namespace ngl::core

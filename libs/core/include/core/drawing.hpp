@@ -49,10 +49,16 @@ public:
     ++generation_;
   }
 
-  void add(PenSegment segment) {
+  static constexpr std::size_t maxSegments = 100'000;
+
+  [[nodiscard]] bool add(PenSegment segment) {
     std::lock_guard<std::mutex> lock(mutex_);
+    if (segments_.size() >= maxSegments) {
+      return false;
+    }
     segments_.push_back(segment);
     ++generation_;
+    return true;
   }
 
   [[nodiscard]] std::vector<PenSegment> segments() const {
